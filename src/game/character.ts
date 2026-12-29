@@ -1,0 +1,632 @@
+import * as THREE from 'three';
+import { Builder } from './builder';
+import { solid, fabricMat } from './textures';
+import type { CharDef } from './data';
+
+const PI = Math.PI;
+const LG = (pts: number[][], seg = 20) =>
+  new THREE.LatheGeometry(
+    pts.map((p) => new THREE.Vector2(p[0], p[1])),
+    seg,
+  );
+function ell(rx: number, ry: number, rz: number, ws = 20, hs = 14) {
+  const g = new THREE.SphereGeometry(1, ws, hs);
+  g.scale(rx, ry, rz);
+  return g;
+}
+function rrect(w: number, h: number, r: number) {
+  const s = new THREE.Shape();
+  s.moveTo(-w / 2 + r, -h / 2);
+  s.lineTo(w / 2 - r, -h / 2);
+  s.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r);
+  s.lineTo(w / 2, h / 2 - r);
+  s.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2);
+  s.lineTo(-w / 2 + r, h / 2);
+  s.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r);
+  s.lineTo(-w / 2, -h / 2 + r);
+  s.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
+  return s;
+}
+function extG(s: THREE.Shape, depth: number, bev = 0.002) {
+  const g = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: bev > 0, bevelSize: bev, bevelThickness: bev, bevelSegments: 2, curveSegments: 10 });
+  g.translate(0, 0, -depth / 2);
+  return g;
+}
+function tubeG(pts: number[][], r: number, seg = 16) {
+  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(p[0], p[1], p[2]))), seg, r, 8, false);
+}
+
+function headGeo() {
+  const g = new THREE.SphereGeometry(1, 36, 26);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    let x = p.getX(i),
+      y = p.getY(i),
+      z = p.getZ(i);
+    const k = y < 0 ? 1 - 0.28 * Math.pow(-y, 1.3) : 1;
+    x *= 0.088 * k;
+    z *= 0.1 * (y < 0 ? 1 - 0.12 * -y : 1);
+    // 顎の形
+    if (y < -0.75) {
+      const t = (-y - 0.75) / 0.25;
+      x *= 1 - 0.25 * t;
+    }
+    p.setXYZ(i, x, y * 0.115, z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+/** 顔の表面のZ座標 (頭中心基準) */
+function fz(x: number, y: number) {
+  const yy = y / 0.115;
+  const k = yy < 0 ? 1 - 0.28 * Math.pow(-yy, 1.3) : 1;
+  const xx = x / (0.088 * k);
+  const zz = Math.sqrt(Math.max(0, 1 - xx * xx - yy * yy));
+  return zz * 0.1 * (yy < 0 ? 1 - 0.12 * -yy : 1);
+}
+
+export interface Rig {
+  root: THREE.Group;
+  body: THREE.Group;
+  b: Record<string, THREE.Group>;
+  hold: THREE.Group;
+  held: THREE.Object3D | null;
+  def: CharDef;
+  height: number;
+  aura?: THREE.Mesh;
+  halo?: THREE.Object3D;
+  glow?: THREE.PointLight;
+}
+
+export function makeRig(def: CharDef): Rig {
+  const sc = def.height / 1.75;
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+  body.scale.setScalar(sc);
+  const b: Record<string, THREE.Group> = {};
+  const mk = (name: string, parent: THREE.Object3D, x: number, y: number, z: number) => {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    parent.add(g);
+    b[name] = g;
+    return g;
+  };
+  b.body = body;
+  mk('hips', body, 0, 0.98, 0);
+  mk('spine', b.hips, 0, 0.04, 0);
+  mk('neck', b.spine, 0, 0.43, 0);
+  mk('head', b.neck, 0, 0.05, 0);
+  for (const [n, s] of [['L', 1], ['R', -1]] as [string, number][]) {
+    mk('sh' + n, b.spine, s * 0.2, 0.37, 0);
+    mk('el' + n, b['sh' + n], 0, -0.3, 0);
+    mk('hd' + n, b['el' + n], 0, -0.27, 0);
+    mk('th' + n, b.hips, s * 0.095, -0.065, 0);
+    mk('kn' + n, b['th' + n], 0, -0.44, 0);
+    mk('ft' + n, b['kn' + n], 0, -0.4, 0);
+  }
+
+  const B: Record<string, Builder> = {};
+  const P = (bone: string) => (B[bone] ||= new Builder(null));
+  const add = (bone: string, g: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => P(bone).geo(g, mat, x, y, z, rx, ry, rz);
+
+  // ===== マテリアル =====
+  const skin = solid(def.skin, 0.5, 0, { });
+  const hairM = solid(def.hair, 0.55, 0.05);
+  const shirt = fabricMat(def.shirt);
+  const pants = fabricMat(def.pants, 0.9);
+  const accent = fabricMat(def.accent, 0.85);
+  const leather = solid(def.id === 'yagyu' ? 0x15100c : def.id === 'chaos' ? 0x111114 : def.id === 'god' ? 0xd8a820 : 0xf2f2f0, 0.35, def.id === 'god' ? 0.8 : 0.05);
+  const shoeAcc = solid(def.id === 'takeshi' ? 0xd8382c : def.id === 'kusa' ? 0x8a5a2a : def.id === 'chaos' ? 0xe82ad8 : def.id === 'god' ? 0xd8201c : 0x2a2a2a, 0.4);
+  const sole = solid(0xe8e4dc, 0.9);
+  const white = solid(0xfafaf8, 0.15);
+  const dark = solid(0x16161a, 0.6);
+  const metal = solid(0xc4c9cd, 0.2, 0.95);
+  const gold = solid(0xf0c030, 0.25, 1);
+  const lip = solid(0xb04a4a, 0.4);
+  const eyeC = def.id === 'chaos' ? 0xff40e0 : def.id === 'kusa' ? 0x3a8a2a : def.id === 'god' ? 0xd8201c : def.id === 'yagyu' ? 0x3a2a1a : 0x2a1a10;
+  const iris = solid(eyeC, 0.2, 0, def.id === 'chaos' ? { emissive: new THREE.Color(0xff20d0), emissiveIntensity: 0.9 } : {});
+  const sleeveLong = def.id === 'chaos' || def.id === 'yagyu' || def.id === 'kusa' || def.id === 'god';
+  const jacketMat = def.id === 'yagyu' ? fabricMat(0x1c1f27, 0.85) : shirt;
+
+  // ===== 胴体 (楕円断面の回転体) =====
+  const torso = LG([[0, -0.07], [0.12, -0.07], [0.135, -0.02], [0.14, 0.05], [0.155, 0.17], [0.165, 0.27], [0.17, 0.34], [0.155, 0.4], [0.1, 0.44], [0.055, 0.46], [0, 0.46]], 32);
+  torso.scale(1.18, 1, 0.74);
+  add('spine', torso, jacketMat);
+  // 胸筋・背中のライン
+  add('spine', ell(0.075, 0.05, 0.03), jacketMat, -0.075, 0.3, 0.115);
+  add('spine', ell(0.075, 0.05, 0.03), jacketMat, 0.075, 0.3, 0.115);
+  add('spine', ell(0.17, 0.12, 0.06), jacketMat, 0, 0.32, -0.1);
+  // シャツのシワ(帯)
+  for (const [y, rr] of [[0.06, 0.153], [0.12, 0.16]] as number[][]) {
+    const t = new THREE.TorusGeometry(rr, 0.006, 6, 32);
+    t.scale(1.18, 0.74, 1);
+    add('spine', t, jacketMat, 0, y, 0, PI / 2);
+  }
+  // 襟
+  const collarMat = def.id === 'yagyu' ? white : def.id === 'takeshi' ? accent : jacketMat;
+  const col = new THREE.TorusGeometry(0.058, 0.014, 8, 20);
+  add('neck', col, collarMat, 0, -0.005, 0, PI / 2);
+  if (def.id === 'yagyu' || def.id === 'god' || def.id === 'chaos') {
+    for (const s of [-1, 1]) {
+      const sh = new THREE.Shape();
+      sh.moveTo(0, 0);
+      sh.lineTo(0.07 * s, 0.01);
+      sh.lineTo(0.03 * s, -0.09);
+      sh.lineTo(0, -0.03);
+      add('spine', extG(sh, 0.006, 0.002), collarMat, 0.0, 0.445, 0.085, -0.25, 0, 0);
+    }
+  }
+  if (def.id === 'yagyu') {
+    // ネクタイ・ベスト・ジャケット前合わせ
+    const tie = new THREE.Shape();
+    tie.moveTo(-0.014, 0);
+    tie.lineTo(0.014, 0);
+    tie.lineTo(0.026, -0.2);
+    tie.lineTo(0, -0.235);
+    tie.lineTo(-0.026, -0.2);
+    add('spine', extG(tie, 0.006, 0.002), accent, 0, 0.43, 0.106, -0.05, 0, 0);
+    add('spine', ell(0.02, 0.02, 0.015), accent, 0, 0.43, 0.108);
+    add('spine', ell(0.045, 0.2, 0.01), white, 0, 0.3, 0.115);
+    for (const s of [-1, 1]) {
+      const l = new THREE.Shape();
+      l.moveTo(0, 0);
+      l.lineTo(0.05 * s, 0.0);
+      l.lineTo(0.09 * s, -0.12);
+      l.lineTo(0.03 * s, -0.27);
+      l.lineTo(0, -0.27);
+      add('spine', extG(l, 0.008, 0.003), jacketMat, 0, 0.45, 0.112, -0.12, 0, 0);
+    }
+    for (let i = 0; i < 3; i++) add('spine', ell(0.01, 0.01, 0.006), dark, 0.0, 0.22 - i * 0.07, 0.125);
+    add('spine', ell(0.026, 0.002, 0.014), accent, -0.1, 0.32, 0.098);
+  }
+  if (def.id === 'takeshi') {
+    // 胸のプリント(星)
+    const star = new THREE.Shape();
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * PI * 2 + PI / 2,
+        r = i % 2 ? 0.02 : 0.045;
+      i ? star.lineTo(Math.cos(a) * r, Math.sin(a) * r) : star.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    add('spine', extG(star, 0.004, 0.001), accent, 0, 0.28, 0.123);
+  }
+  if (def.id === 'kusa') {
+    // パーカーのフード・ポケット・紐
+    const hood = new THREE.TorusGeometry(0.085, 0.032, 10, 22, PI * 1.5);
+    add('spine', hood, shirt, 0, 0.47, -0.02, PI / 2.4, 0, PI * 0.75);
+    add('spine', extG(rrect(0.16, 0.075, 0.02), 0.012, 0.004), shirt, 0, 0.07, 0.117, -0.25, 0, 0);
+    for (const s of [-1, 1]) add('spine', tubeG([[s * 0.03, 0.42, 0.108], [s * 0.032, 0.34, 0.123], [s * 0.03, 0.26, 0.122]], 0.004), accent);
+    const leaf = new THREE.Shape();
+    leaf.moveTo(0, -0.04);
+    leaf.quadraticCurveTo(0.05, 0, 0, 0.05);
+    leaf.quadraticCurveTo(-0.05, 0, 0, -0.04);
+    add('spine', extG(leaf, 0.004, 0.001), accent, 0, 0.27, 0.123, 0, 0, 0.5);
+  }
+  if (def.id === 'chaos') {
+    // ジャケットのストライプ・ベルト鎖
+    for (const s of [-1, 1]) add('spine', extG(rrect(0.012, 0.36, 0.004), 0.004, 0.001), solid(def.accent, 0.4, 0.2, { emissive: new THREE.Color(def.accent), emissiveIntensity: 0.4 }), s * 0.075, 0.22, 0.127, 0, 0, 0);
+    add('spine', tubeG([[-0.15, 0.0, 0.1], [0, -0.04, 0.14], [0.15, 0.0, 0.1], [0.16, 0.02, 0.0]], 0.005), metal);
+  }
+  if (def.id === 'god') {
+    // 黄金の胸当て・肩当て
+    add('spine', ell(0.16, 0.11, 0.075), gold, 0, 0.3, 0.06);
+    for (const s of [-1, 1]) {
+      add('spine', ell(0.085, 0.045, 0.085), gold, s * 0.205, 0.41, 0);
+      add('spine', new THREE.ConeGeometry(0.018, 0.09, 8), gold, s * 0.215, 0.47, 0, 0, 0, -s * 0.3);
+    }
+    add('spine', new THREE.TorusGeometry(0.06, 0.01, 8, 20), solid(0xd8201c, 0.3, 0.2), 0, 0.3, 0.134);
+  }
+  // 腰・ベルト
+  const pelvis = LG([[0, -0.12], [0.1, -0.12], [0.145, -0.07], [0.158, 0.0], [0.145, 0.06], [0, 0.06]], 28);
+  pelvis.scale(1.1, 1, 0.78);
+  add('hips', pelvis, pants);
+  const belt = new THREE.TorusGeometry(0.15, 0.011, 8, 32);
+  belt.scale(1.12, 0.78, 1);
+  add('hips', belt, leather === shoeAcc ? dark : dark, 0, 0.055, 0, PI / 2);
+  add('hips', extG(rrect(0.04, 0.03, 0.004), 0.008, 0.002), def.id === 'god' ? gold : metal, 0, 0.055, 0.124);
+  for (let i = 0; i < 6; i++) {
+    const a = -1.0 + i * 0.4;
+    add('hips', new THREE.BoxGeometry(0.02, 0.026, 0.012), dark, Math.sin(a) * 0.15 * 1.12, 0.055, Math.cos(a) * 0.15 * 0.78 - 0.0, 0, a, 0);
+  }
+
+  // ===== 首・頭 =====
+  add('neck', LG([[0, 0], [0.045, 0], [0.046, 0.04], [0.04, 0.09], [0, 0.09]], 14), skin, 0, -0.03, 0);
+  add('neck', ell(0.038, 0.05, 0.03), skin, 0, 0.0, -0.015);
+  const hg = headGeo();
+  add('head', hg, skin, 0, 0.1, 0);
+  const hy = 0.1;
+  // 目
+  for (const s of [-1, 1]) {
+    const ex = s * 0.036,
+      ey = 0.025;
+    const z = fz(ex, ey);
+    add('head', ell(0.0165, 0.0135, 0.01), white, ex, hy + ey, z - 0.004);
+    add('head', new THREE.CircleGeometry(0.0085, 16), iris, ex, hy + ey - 0.0005, z + 0.0058);
+    add('head', new THREE.CircleGeometry(0.0045, 12), dark, ex, hy + ey - 0.0005, z + 0.0062);
+    add('head', new THREE.CircleGeometry(0.0022, 8), white, ex + s * -0.003, hy + ey + 0.004, z + 0.0066);
+    // まぶた・まつげ
+    const lid = new THREE.TorusGeometry(0.0165, 0.0017, 5, 14, PI);
+    add('head', lid, dark, ex, hy + ey + 0.0015, z + 0.001, 0.15, 0, 0);
+    // 眉
+    const brow = new THREE.CapsuleGeometry(0.0035, 0.026, 4, 6);
+    add('head', brow, hairM, ex, hy + ey + 0.03, fz(ex, ey + 0.03) + 0.001, 0, 0, PI / 2 + s * (def.id === 'chaos' ? 0.35 : 0.12));
+    // 耳
+    add('head', ell(0.011, 0.024, 0.017), skin, s * 0.087, hy - 0.005, -0.005);
+    add('head', ell(0.004, 0.015, 0.009), solid(0xc88a70, 0.6), s * 0.091, hy - 0.005, -0.003);
+  }
+  // 鼻
+  add('head', new THREE.ConeGeometry(0.011, 0.03, 10), skin, 0, hy - 0.008, fz(0, -0.008) + 0.004, -0.35, 0, 0);
+  add('head', ell(0.01, 0.007, 0.008), skin, 0, hy - 0.025, fz(0, -0.025) + 0.004);
+  for (const s of [-1, 1]) add('head', ell(0.004, 0.003, 0.004), solid(0x8a5a4a, 0.7), s * 0.006, hy - 0.029, fz(0, -0.029) + 0.009);
+  // 口
+  const mz = fz(0, -0.056);
+  add('head', tubeG([[-0.022, hy - 0.052, mz - 0.004], [-0.01, hy - 0.06, mz + 0.001], [0.01, hy - 0.06, mz + 0.001], [0.022, hy - 0.052, mz - 0.004]], 0.0026, 10), lip);
+  add('head', tubeG([[-0.012, hy - 0.066, mz - 0.003], [0, hy - 0.068, mz], [0.012, hy - 0.066, mz - 0.003]], 0.0022, 8), lip);
+  // 髪型
+  const cap = new THREE.SphereGeometry(0.108, 28, 18, 0, PI * 2, 0, PI * 0.58);
+  cap.scale(0.9, 1.12, 1.02);
+  const spike = (len: number, r: number) => new THREE.ConeGeometry(r, len, 8);
+  const spikes = (n: number, ring: number, lenMin: number, lenMax: number, up: number, y: number, mat: THREE.Material, seed = 1) => {
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * PI * 2 + seed;
+      const l = lenMin + ((i * 37) % 10) / 10 * (lenMax - lenMin);
+      const tilt = 0.6 + ((i * 13) % 7) / 20;
+      const g = spike(l, 0.026);
+      g.translate(0, l / 2, 0);
+      add('head', g, mat, Math.cos(a) * ring, y, Math.sin(a) * ring * 0.95, Math.sin(a) * tilt * up, 0, -Math.cos(a) * tilt * up);
+    }
+  };
+  if (def.id === 'takeshi') {
+    add('head', cap, hairM, 0, hy + 0.012, -0.008, -0.12, 0, 0);
+    spikes(11, 0.075, 0.07, 0.12, 1, hy + 0.07, hairM, 0.3);
+    for (let i = 0; i < 5; i++) {
+      const g = spike(0.06, 0.016);
+      g.translate(0, 0.03, 0);
+      add('head', g, hairM, -0.05 + i * 0.025, hy + 0.092, 0.085, 1.9, 0, 0);
+    }
+    add('head', extG(rrect(0.188, 0.012, 0.005), 0.012, 0.002), accent, 0, hy + 0.062, 0.0, 0, 0, 0); // 鉢巻風バンド
+  } else if (def.id === 'kusa') {
+    add('head', cap, solid(0x3a2a1a, 0.7), 0, hy + 0.01, -0.01, -0.1, 0, 0);
+    const greens = [0x3a8a2a, 0x58b83a, 0x2a6a1a, 0x78c84a];
+    for (let i = 0; i < 34; i++) {
+      const a = (i / 34) * PI * 2 * 3.1,
+        rr = 0.015 + (i / 34) * 0.07;
+      const len = 0.12 + ((i * 17) % 10) / 100;
+      const g = tubeG([[0, 0, 0], [0.01, len * 0.5, 0], [0.04, len * 0.9, 0], [0.09, len * 0.95, 0]], 0.007 - (i % 3) * 0.001, 8);
+      add('head', g, solid(greens[i % 4], 0.7, 0, { side: THREE.DoubleSide }), Math.cos(a) * rr, hy + 0.095, Math.sin(a) * rr, 0, -a + PI / 2, 0);
+    }
+    add('head', new THREE.SphereGeometry(0.014, 10, 8), solid(0xf0d020, 0.5), 0.05, hy + 0.14, 0.05);
+    for (let i = 0; i < 5; i++) add('head', ell(0.012, 0.004, 0.02), solid(0xf8f0f0, 0.5), 0.05 + Math.cos((i / 5) * PI * 2) * 0.02, hy + 0.14, 0.05 + Math.sin((i / 5) * PI * 2) * 0.02, 0, (i / 5) * -PI * 2, 0.3);
+  } else if (def.id === 'chaos') {
+    add('head', cap, hairM, 0, hy + 0.012, -0.01, -0.18, 0, 0);
+    const bang = new THREE.Shape();
+    bang.moveTo(0, 0);
+    bang.quadraticCurveTo(0.05, -0.02, 0.08, -0.11);
+    bang.quadraticCurveTo(0.03, -0.06, -0.02, -0.02);
+    add('head', extG(bang, 0.012, 0.004), hairM, -0.01, hy + 0.1, 0.088, 0.2, 0, 0.1);
+    add('head', extG(bang, 0.012, 0.004), hairM, -0.045, hy + 0.1, 0.082, 0.2, 0.2, 0.55);
+    spikes(12, 0.07, 0.1, 0.2, -1, hy + 0.05, hairM, 0);
+    spikes(7, 0.05, 0.08, 0.14, 1, hy + 0.1, solid(0xe82ad8, 0.4, 0.1, { emissive: new THREE.Color(0xe82ad8), emissiveIntensity: 0.5 }), 0.5);
+  } else if (def.id === 'yagyu') {
+    add('head', cap, hairM, 0, hy + 0.008, -0.012, -0.28, 0, 0);
+    add('head', ell(0.1, 0.06, 0.1), hairM, 0, hy + 0.1, -0.03);
+    add('head', ell(0.07, 0.025, 0.05), hairM, -0.02, hy + 0.12, 0.04, 0.1, 0, 0.2);
+    // 眼鏡
+    const gm = solid(0x2a2a2e, 0.3, 0.8);
+    for (const s of [-1, 1]) {
+      add('head', new THREE.TorusGeometry(0.02, 0.0018, 6, 18), gm, s * 0.036, hy + 0.025, fz(s * 0.036, 0.025) + 0.012);
+      add('head', tubeG([[s * 0.056, hy + 0.03, fz(0.05, 0.03) + 0.005], [s * 0.075, hy + 0.028, 0.04], [s * 0.088, hy + 0.01, -0.01]], 0.0016, 8), gm);
+    }
+    add('head', tubeG([[-0.016, hy + 0.028, 0.105], [0, hy + 0.034, 0.108], [0.016, hy + 0.028, 0.105]], 0.0016, 6), gm);
+  } else {
+    add('head', cap, hairM, 0, hy + 0.012, -0.008, -0.12, 0, 0);
+    spikes(16, 0.06, 0.18, 0.3, 1, hy + 0.08, hairM, 0.1);
+    spikes(8, 0.08, 0.12, 0.2, 1, hy + 0.03, hairM, 0.4);
+    for (let i = 0; i < 4; i++) {
+      const g = spike(0.1, 0.018);
+      g.translate(0, 0.05, 0);
+      add('head', g, hairM, -0.04 + i * 0.027, hy + 0.1, 0.085, 1.5, 0, 0);
+    }
+  }
+
+  // ===== 腕 =====
+  const sleeveMat = def.id === 'yagyu' ? jacketMat : shirt;
+  for (const [n, s] of [['L', 1], ['R', -1]] as [string, number][]) {
+    const sh = 'sh' + n,
+      el = 'el' + n,
+      hd = 'hd' + n;
+    add(sh, ell(0.052, 0.05, 0.05), sleeveLong ? jacketMat : shirt, 0, 0.0, 0);
+    // 上腕（袖）
+    const up = LG([[0, 0.02], [0.05, 0.0], [0.056, -0.06], [0.05, -0.16], [0.041, -0.27], [0.0395, -0.3], [0, -0.3]], 18);
+    up.scale(1, 1, 0.92);
+    add(sh, up, def.id === 'yagyu' ? jacketMat : sleeveMat);
+    add(sh, new THREE.TorusGeometry(0.0455, 0.007, 6, 16), accent, 0, def.id === 'yagyu' ? -0.27 : -0.205, 0, PI / 2); // 袖口
+    add(el, ell(0.036, 0.036, 0.036), sleeveLong ? sleeveMat : skin, 0, 0, 0);
+    // 前腕
+    const fa = LG([[0, 0.0], [0.038, -0.005], [0.04, -0.05], [0.034, -0.15], [0.028, -0.24], [0.026, -0.27], [0, -0.27]], 16);
+    fa.scale(1, 1, 0.9);
+    add(el, fa, sleeveLong ? sleeveMat : skin);
+    if (sleeveLong) {
+      add(el, LG([[0.042, 0], [0.044, -0.1], [0.036, -0.215], [0.034, -0.22], [0.03, -0.215]], 16), sleeveMat);
+      add(el, new THREE.TorusGeometry(0.035, 0.0065, 6, 16), def.id === 'yagyu' ? white : accent, 0, -0.213, 0, PI / 2);
+      if (def.id === 'god') add(el, new THREE.CylinderGeometry(0.043, 0.04, 0.07, 12), gold, 0, -0.18, 0);
+    } else add(el, ell(0.02, 0.02, 0.018), skin, 0, -0.002, -0.015);
+    if (def.id === 'yagyu') add(el, new THREE.CylinderGeometry(0.031, 0.031, 0.008, 14), metal, 0, -0.245, 0); // 腕時計
+    // 手: 手のひら+指(軽く握る)
+    add(hd, ell(0.03, 0.042, 0.017), skin, 0, -0.05, 0);
+    add(hd, ell(0.02, 0.027, 0.017), skin, s * -0.018, -0.03, 0.006);
+    for (let i = 0; i < 4; i++) {
+      const x = (i - 1.5) * 0.0165,
+        len = i === 1 || i === 2 ? 0.032 : 0.028;
+      add(hd, new THREE.CapsuleGeometry(0.0082, len, 4, 8), skin, x, -0.098, 0.006, -0.55, 0, 0);
+      add(hd, new THREE.CapsuleGeometry(0.0075, len * 0.9, 4, 8), skin, x, -0.1, 0.034, -1.9, 0, 0);
+    }
+    add(hd, new THREE.CapsuleGeometry(0.0092, 0.03, 4, 8), skin, s * -0.036, -0.045, 0.03, -0.5, 0, s * 0.5);
+  }
+
+  // ===== 脚 =====
+  const pantMat = def.id === 'kusa' ? pants : pants;
+  for (const [n, s] of [['L', 1], ['R', -1]] as [string, number][]) {
+    const th = 'th' + n,
+      kn = 'kn' + n,
+      ft = 'ft' + n;
+    add(th, ell(0.082, 0.06, 0.08), pantMat, 0, 0.0, 0);
+    const t = LG([[0, 0.03], [0.082, 0.0], [0.086, -0.1], [0.07, -0.26], [0.056, -0.38], [0.052, -0.44], [0, -0.44]], 20);
+    t.scale(1, 1, 0.95);
+    add(th, t, pantMat);
+    add(kn, ell(0.05, 0.045, 0.05), pantMat, 0, 0, 0);
+    const sn = LG([[0, 0.0], [0.052, 0.0], [0.056, -0.08], [0.05, -0.18], [0.042, -0.3], [0.04, -0.38], [0.048, -0.4], [0, -0.4]], 18);
+    add(kn, sn, pantMat);
+    add(kn, ell(0.044, 0.09, 0.034), pantMat, 0, -0.11, -0.02); // ふくらはぎ
+    add(kn, new THREE.TorusGeometry(0.047, 0.007, 6, 18), accent === pantMat ? dark : solid(def.pants, 0.9), 0, -0.375, 0, PI / 2);
+    // ポケット (ジーンズ)
+    if (s === 1) add(th, extG(rrect(0.06, 0.07, 0.012), 0.006, 0.002), pantMat, 0.04, -0.07, 0.085, -0.15, 0.3, 0);
+    // 靴
+    const outline = new THREE.Shape();
+    outline.moveTo(-0.037, -0.07);
+    outline.bezierCurveTo(-0.045, 0.02, -0.047, 0.12, -0.04, 0.17);
+    outline.bezierCurveTo(-0.03, 0.23, 0.03, 0.23, 0.04, 0.17);
+    outline.bezierCurveTo(0.047, 0.12, 0.045, 0.02, 0.037, -0.07);
+    outline.bezierCurveTo(0.02, -0.08, -0.02, -0.08, -0.037, -0.07);
+    const so = extG(outline, 0.022, 0.004);
+    add(ft, so, sole, 0, -0.063, 0.0, PI / 2, 0, 0);
+    const upper = new THREE.CapsuleGeometry(0.043, 0.1, 6, 14);
+    upper.scale(1, 1, 0.78);
+    add(ft, upper, leather, 0, -0.025, 0.05, PI / 2 - 0.12, 0, 0);
+    add(ft, ell(0.042, 0.032, 0.05), leather, 0, -0.032, 0.14);
+    add(ft, ell(0.044, 0.03, 0.045), shoeAcc, 0, -0.04, 0.16); // トゥキャップ
+    add(ft, ell(0.046, 0.05, 0.045), leather, 0, -0.02, -0.01); // かかと
+    add(ft, new THREE.CylinderGeometry(0.047, 0.05, 0.05, 14), leather, 0, 0.0, 0); // 足首のカラー
+    for (let i = 0; i < 4; i++) add(ft, new THREE.CapsuleGeometry(0.0035, 0.05, 3, 6), white, 0, 0.012 - i * 0.0, 0.032 + i * 0.022, 0, 0, PI / 2);
+    add(ft, new THREE.TorusGeometry(0.045, 0.004, 6, 16, PI), shoeAcc, 0, -0.045, 0.0, PI / 2, 0, 0);
+    if (def.id === 'chaos') for (let i = 0; i < 3; i++) add(ft, new THREE.ConeGeometry(0.008, 0.03, 6), metal, 0, -0.02, 0.07 + i * 0.03, 0, 0, s * PI / 2);
+  }
+
+  // ===== 特殊装飾 =====
+  if (def.id === 'god') {
+    // マント
+    const cape = new THREE.Shape();
+    cape.moveTo(-0.18, 0);
+    cape.lineTo(0.18, 0);
+    cape.quadraticCurveTo(0.26, -0.45, 0.24, -0.95);
+    cape.lineTo(-0.24, -0.95);
+    cape.quadraticCurveTo(-0.26, -0.45, -0.18, 0);
+    add('spine', extG(cape, 0.012, 0.004), fabricMat(0xd8201c, 0.7), 0, 0.43, -0.13, 0.12, 0, 0);
+    add('spine', new THREE.TorusGeometry(0.17, 0.014, 8, 24, PI), gold, 0, 0.43, -0.03, 0, 0, 0);
+  }
+
+  // === マージしてボーンに追加 ===
+  for (const [bone, bld] of Object.entries(B)) {
+    const g = bld.build(true, false);
+    g.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        o.castShadow = true;
+      }
+    });
+    b[bone].add(g);
+  }
+
+  const hold = new THREE.Group();
+  hold.position.set(0, -0.075, 0.035);
+  hold.rotation.x = PI / 2;
+  b.hdR.add(hold);
+
+  const rig: Rig = { root, body, b, hold, held: null, def, height: def.height };
+  if (def.id === 'god') {
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.012, 8, 36), new THREE.MeshBasicMaterial({ color: 0xfff0a0 }));
+    halo.position.set(0, 0.32, -0.02);
+    halo.rotation.x = PI / 2 - 0.2;
+    b.head.add(halo);
+    rig.halo = halo;
+    const aura = new THREE.Mesh(new THREE.SphereGeometry(1.1, 18, 14), new THREE.MeshBasicMaterial({ color: 0xffd860, transparent: true, opacity: 0.1, depthWrite: false, blending: THREE.AdditiveBlending }));
+    aura.scale.set(0.75, 1.1, 0.75);
+    aura.position.y = 0.95;
+    body.add(aura);
+    rig.aura = aura;
+  }
+  if (def.id === 'chaos') {
+    const aura = new THREE.Mesh(new THREE.SphereGeometry(1.0, 16, 12), new THREE.MeshBasicMaterial({ color: 0xc020f0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    aura.scale.set(1.8, 1.2, 1.8);
+    aura.position.y = 0.9;
+    body.add(aura);
+    rig.aura = aura;
+  }
+  return rig;
+}
+
+export function setHeld(rig: Rig, obj: THREE.Object3D | null, grip = 0) {
+  if (rig.held) rig.hold.remove(rig.held);
+  rig.held = obj;
+  if (obj) {
+    obj.position.set(0, -grip, 0);
+    rig.hold.add(obj);
+  }
+}
+
+export interface PoseState {
+  t: number;
+  phase: number; // 歩行位相
+  speed: number; // 0..1
+  air: number; // -1..1 (上昇/落下) 0=接地
+  atk: number; // 攻撃進行 0..1 (0=なし)
+  atkKind: 'swing' | 'special' | 'spin' | 'punch';
+  hit: number; // 0..1
+  dead: number; // 0..1 (倒れ具合)
+  skill: number; // スキル発動ポーズ
+}
+
+const ease = (x: number) => x * x * (3 - 2 * x);
+const L = (a: number, b: number, t: number) => a + (b - a) * t;
+
+export function pose(rig: Rig, p: PoseState) {
+  const b = rig.b;
+  const ph = p.phase;
+  const sp = p.speed;
+  const sw = Math.sin(ph),
+    cs = Math.cos(ph);
+  const breathe = Math.sin(p.t * 2.2) * 0.012;
+  // 歩行
+  const A = 0.95 * sp;
+  for (const [n, s] of [['L', 1], ['R', -1]] as [string, number][]) {
+    const sn = Math.sin(ph + (s === 1 ? 0 : PI)),
+      cn = Math.cos(ph + (s === 1 ? 0 : PI));
+    b['th' + n].rotation.set(-sn * A + 0.04, 0, s * 0.03);
+    b['kn' + n].rotation.set(Math.max(0, cn) * 1.15 * sp + 0.05 + (sp > 0.05 ? Math.max(0, -sn) * 0.15 : 0), 0, 0);
+    b['ft' + n].rotation.set(-Math.max(0, cn) * 0.4 * sp + sn * 0.2 * sp, 0, 0);
+    b['sh' + n].rotation.set(sn * 0.75 * sp + breathe * 3, 0, s * (0.06 + 0.02 * Math.sin(p.t * 2)));
+    b['el' + n].rotation.set(-(0.25 + 0.55 * sp) - Math.max(0, -sn) * 0.4 * sp, 0, 0);
+    b['hd' + n].rotation.set(0, 0, 0);
+  }
+  b.hips.rotation.set(0.05 * sp, -sw * 0.14 * sp, sw * 0.04 * sp);
+  b.spine.rotation.set(0.04 + 0.1 * sp, sw * 0.2 * sp, -sw * 0.03 * sp);
+  b.neck.rotation.set(-0.03 - 0.05 * sp, -sw * 0.08 * sp, 0);
+  b.head.rotation.set(0, 0, 0);
+  b.body.position.y = Math.abs(cs) * 0.035 * sp + breathe * 0.5;
+  b.body.position.z = 0;
+  b.body.rotation.set(0, 0, 0);
+  rig.root.rotation.x = 0;
+  b.hips.position.y = 0.98;
+  b.spine.scale.set(1 + breathe * 0.5, 1 + breathe, 1 + breathe * 0.5);
+
+  // 空中
+  if (p.air !== 0) {
+    const a = Math.min(1, Math.abs(p.air));
+    for (const [n, s] of [['L', 1], ['R', -1]] as [string, number][]) {
+      b['th' + n].rotation.x = L(b['th' + n].rotation.x, p.air > 0 ? -0.9 + (s === 1 ? 0.2 : -0.1) : -0.3 - (s === 1 ? 0.2 : 0), a);
+      b['kn' + n].rotation.x = L(b['kn' + n].rotation.x, p.air > 0 ? 1.3 : 0.5, a);
+      b['sh' + n].rotation.x = L(b['sh' + n].rotation.x, -0.4, a);
+      b['sh' + n].rotation.z = s * (0.5 + a * 0.5);
+    }
+  }
+  // スキル発動(両腕を広げて気合)
+  if (p.skill > 0) {
+    const k = Math.sin(p.skill * PI);
+    b.shL.rotation.z = L(b.shL.rotation.z, 1.3, k);
+    b.shR.rotation.z = L(b.shR.rotation.z, -1.3, k);
+    b.shL.rotation.x = L(b.shL.rotation.x, -0.3, k);
+    b.elL.rotation.x = L(b.elL.rotation.x, -0.4, k);
+    b.spine.rotation.x -= 0.2 * k;
+    b.head.rotation.x = -0.25 * k;
+  }
+  // 攻撃
+  if (p.atk > 0) {
+    const u = p.atk;
+    if (p.atkKind === 'swing') {
+      // 溜め(0~0.35) → 振り下ろし(0.35~0.6) → 戻し
+      let sh: number, el: number, tw: number, lean: number;
+      if (u < 0.35) {
+        const k = ease(u / 0.35);
+        sh = L(0, -2.7, k);
+        el = L(-0.4, -1.3, k);
+        tw = L(0, 0.55, k);
+        lean = L(0, -0.18, k);
+      } else if (u < 0.62) {
+        const k = ease((u - 0.35) / 0.27);
+        sh = L(-2.7, -0.5, k);
+        el = L(-1.3, -0.25, k);
+        tw = L(0.55, -0.65, k);
+        lean = L(-0.18, 0.35, k);
+      } else {
+        const k = ease((u - 0.62) / 0.38);
+        sh = L(-0.5, 0, k);
+        el = L(-0.25, -0.4, k);
+        tw = L(-0.65, 0, k);
+        lean = L(0.35, 0, k);
+      }
+      b.shR.rotation.set(sh, 0, -0.15);
+      b.elR.rotation.set(el, 0, 0);
+      b.spine.rotation.y += tw;
+      b.spine.rotation.x += lean;
+      b.shL.rotation.set(-0.6 * Math.sin(u * PI), 0, 0.3);
+      b.thL.rotation.x = -0.5 * Math.sin(u * PI);
+      b.thR.rotation.x = 0.4 * Math.sin(u * PI);
+      b.knR.rotation.x = 0.4 * Math.sin(u * PI);
+      b.hips.rotation.y -= tw * 0.5;
+    } else if (p.atkKind === 'punch') {
+      const k = Math.sin(Math.min(1, u * 1.1) * PI);
+      b.shR.rotation.set(-1.45 * k, 0, -0.1);
+      b.elR.rotation.set(-0.15 * k, 0, 0);
+      b.spine.rotation.y += 0.5 * k;
+      b.shL.rotation.set(-0.9, 0, 0.3);
+    } else if (p.atkKind === 'special') {
+      // 両手上げ → 叩きつけ
+      let k: number;
+      if (u < 0.45) {
+        k = ease(u / 0.45);
+        b.shR.rotation.set(L(0, -3.0, k), 0, -0.2);
+        b.shL.rotation.set(L(0, -3.0, k), 0, 0.2);
+        b.elR.rotation.set(L(-0.3, -0.4, k), 0, 0);
+        b.elL.rotation.set(L(-0.3, -0.4, k), 0, 0);
+        b.spine.rotation.x += -0.35 * k;
+        b.body.position.y += 0.15 * k;
+        b.thL.rotation.x = -0.2 * k;
+        b.thR.rotation.x = -0.2 * k;
+      } else {
+        k = ease(Math.min(1, (u - 0.45) / 0.3));
+        const back = ease(Math.max(0, (u - 0.8) / 0.2));
+        b.shR.rotation.set(L(-3.0, -0.7, k) * (1 - back), 0, -0.2);
+        b.shL.rotation.set(L(-3.0, -0.7, k) * (1 - back), 0, 0.2);
+        b.elR.rotation.set(-0.3, 0, 0);
+        b.elL.rotation.set(-0.3, 0, 0);
+        b.spine.rotation.x += L(-0.35, 0.6, k) * (1 - back);
+        b.thL.rotation.x = -0.6 * k * (1 - back);
+        b.thR.rotation.x = 0.3 * k * (1 - back);
+        b.knL.rotation.x = 0.9 * k * (1 - back);
+        b.knR.rotation.x = 0.5 * k * (1 - back);
+        b.body.position.y -= 0.12 * k * (1 - back);
+      }
+    } else if (p.atkKind === 'spin') {
+      const k = Math.min(1, u);
+      b.hips.rotation.y += k * PI * 4;
+      b.shR.rotation.set(-1.45, 0, -1.2);
+      b.shL.rotation.set(-0.3, 0, 1.4);
+      b.elR.rotation.set(-0.1, 0, 0);
+      b.spine.rotation.x += 0.15;
+    }
+  }
+  // 被弾
+  if (p.hit > 0) {
+    const k = p.hit;
+    b.spine.rotation.x -= 0.4 * k;
+    b.head.rotation.x -= 0.3 * k;
+    b.shL.rotation.z += 0.5 * k;
+    b.shR.rotation.z -= 0.5 * k;
+    b.body.position.z -= 0.05 * k;
+  }
+  // 死亡
+  if (p.dead > 0) {
+    const k = ease(Math.min(1, p.dead));
+    rig.root.rotation.x = -k * (PI / 2 - 0.05);
+    b.shL.rotation.z = 0.9 * k;
+    b.shR.rotation.z = -0.7 * k;
+    b.thL.rotation.z = 0.2 * k;
+    b.thR.rotation.z = -0.3 * k;
+    b.head.rotation.z = 0.3 * k;
+  }
+  if (rig.aura) {
+    const m = rig.aura.material as THREE.MeshBasicMaterial;
+    if (rig.def.id === 'god') m.opacity = 0.045 + 0.02 * Math.sin(p.t * 4);
+    else m.opacity = p.skill > 0 || (rig.aura.userData.on as boolean) ? 0.22 + 0.1 * Math.sin(p.t * 9) : 0;
+  }
+  if (rig.halo) rig.halo.rotation.z = p.t * 1.5;
+}

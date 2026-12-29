@@ -1,0 +1,1630 @@
+import * as THREE from 'three';
+import { World } from './builder';
+import { buildHomeCenter } from './homecenter';
+import { buildCity } from './city';
+import { makeRig, setHeld, pose, Rig, PoseState } from './character';
+import { itemTemplate } from './props';
+import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, ItemDef, CharDef } from './data';
+import { RNG, clamp, angDiff } from './util';
+import { makeSkyEnv } from './textures';
+
+export interface ItemInst {
+  def: ItemDef;
+  dur: number;
+}
+interface Pickup {
+  kind: 'item' | 'coin';
+  def?: ItemDef;
+  dur?: number;
+  value: number;
+  pos: THREE.Vector3;
+  obj: THREE.Object3D | null;
+  taken: boolean;
+  shelf: boolean;
+  yaw: number;
+  born: number;
+  lift: number;
+}
+export interface Fighter {
+  id: number;
+  name: string;
+  char: CharDef;
+  isPlayer: boolean;
+  pos: THREE.Vector3;
+  vy: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  coins: number;
+  coinAcc: number;
+  alive: boolean;
+  inv: ItemInst[];
+  slotMax: number;
+  eq: number;
+  rig: Rig;
+  onGround: boolean;
+  atkT: number;
+  atkDur: number;
+  atkKind: 'swing' | 'special' | 'spin' | 'punch';
+  atkHit: number;
+  atkSpecial: boolean;
+  spCd: number;
+  skillCd: number;
+  skillT: number;
+  toggle: boolean;
+  dotT: number;
+  dotDps: number;
+  dotSrc: Fighter | null;
+  slowT: number;
+  pend: { src: Fighter; t: number } | null;
+  hitT: number;
+  deadT: number;
+  phase: number;
+  speed: number;
+  skillAnim: number;
+  elimAt: number;
+  killedBy: string;
+  nameplate: THREE.Sprite | null;
+  plateKey: string;
+  contactCd: Map<number, number>;
+  // AI
+  ai: { tx: number; tz: number; wait: number; stuckT: number; lastX: number; lastZ: number; sidestep: number; sideDir: number; mode: string; wantItems: number; jumpT: number; thinkT: number; target: Fighter | null; atkCd: number };
+}
+
+export interface HudState {
+  phase: 'prep' | 'main' | 'ended';
+  timeLeft: number;
+  hp: number;
+  maxHp: number;
+  coins: number;
+  slotMax: number;
+  inv: { name: string; attr: string; type: string; dur: number; maxDur: number; atk: number; special: string; heal: number; model: string; color: number }[];
+  eq: number;
+  skillName: string;
+  skillState: string;
+  skillReady: boolean;
+  skillFrac: number;
+  spFrac: number;
+  toggle: boolean;
+  alive: boolean;
+  aliveCount: number;
+  total: number;
+  ranking: { name: string; coins: number; alive: boolean; me: boolean }[];
+  feed: { t: number; msg: string; cls: string }[];
+  prompt: string;
+  hurt: number;
+  specName: string;
+  spectating: string;
+  freeCam: boolean;
+  px: number;
+  pz: number;
+  yaw: number;
+  dots: { x: number; z: number; e: boolean; c: boolean }[];
+  shop: { id: number; name: string; price: number; heal: number; desc: string; model: string; color: number }[];
+  winner: string;
+  place: number;
+  inWater: boolean;
+  locked: boolean;
+  loading: string;
+}
+
+const R = 0.34;
+const HGT = 1.75;
+const STEP = 0.5;
+const G = 24;
+
+export class Game {
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(65, 1, 0.1, 700);
+  sun = new THREE.DirectionalLight(0xfff0dc, 2.6);
+  hemi = new THREE.HemisphereLight(0xdfeaff, 0x6a655a, 0.55);
+  world!: World;
+  hc!: World;
+  city!: World;
+  fighters: Fighter[] = [];
+  player!: Fighter;
+  phase: 'prep' | 'main' | 'ended' = 'prep';
+  tLeft = MATCH.prep;
+  pickups: Pickup[] = [];
+  keys = new Set<string>();
+  touchMX = 0;
+  touchMZ = 0;
+  touchSprint = false;
+  mouseDX = 0;
+  mouseDY = 0;
+  camYaw = 0;
+  camPitch = 0.25;
+  camDist = 4.4;
+  camSmoothY = 0;
+  clock = 0;
+  feed: { t: number; msg: string; cls: string }[] = [];
+  hurtFlash = 0;
+  shake = 0;
+  ghost = { pos: new THREE.Vector3(), yaw: 0, pitch: -0.3, free: false, target: 0 };
+  winner = '';
+  place = 0;
+  raf = 0;
+  last = 0;
+  hudT = 0;
+  rng = new RNG((Math.random() * 1e9) | 0);
+  locked = false;
+  env!: THREE.Texture;
+  onHud: (h: HudState) => void;
+  disposed = false;
+  attackHeld = false;
+  loading = '';
+  audio: AudioContext | null = null;
+  fighterId = 0;
+
+  constructor(
+    public canvas: HTMLCanvasElement,
+    public charId: string,
+    onHud: (h: HudState) => void,
+  ) {
+    this.onHud = onHud;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.env = makeSkyEnv(this.renderer);
+    this.scene.environment = this.env;
+    this.scene.environmentIntensity = 0.75;
+    this.scene.background = this.env;
+    this.scene.backgroundBlurriness = 0.05;
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    const sc = this.sun.shadow.camera;
+    sc.left = -42;
+    sc.right = 42;
+    sc.top = 42;
+    sc.bottom = -42;
+    sc.near = 1;
+    sc.far = 160;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.04;
+    this.scene.add(this.sun, this.sun.target, this.hemi);
+    this.resize();
+  }
+
+  resize() {
+    const w = this.canvas.clientWidth || window.innerWidth,
+      h = this.canvas.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** 非同期でワールドを生成 */
+  async init() {
+    const tick = () => new Promise((r) => setTimeout(r, 30));
+    this.loading = 'ホームセンターを生成中…';
+    this.emitHud();
+    await tick();
+    this.hc = buildHomeCenter(this.rng);
+    this.loading = '新東京を建設中…';
+    this.emitHud();
+    await tick();
+    this.city = buildCity();
+    this.loading = 'キャラクターを準備中…';
+    this.emitHud();
+    await tick();
+    // ファイター生成
+    const pc = CHARS.find((c) => c.id === this.charId) || CHARS[0];
+    this.player = this.makeFighter(pc, 'あなた', true);
+    const others = CHARS.slice();
+    for (let i = 0; i < 7; i++) {
+      const c = others[(i + 1 + this.rng.int(0, 2)) % others.length];
+      this.makeFighter(c, `CPU${i + 1}・${c.short}`, false);
+    }
+    this.scene.add(this.hc.group);
+    this.world = this.hc;
+    this.setupWorldLighting();
+    this.fighters.forEach((f, i) => {
+      const s = this.hc.starts[i % this.hc.starts.length];
+      f.pos.set(s.x, s.y, s.z);
+      f.yaw = Math.PI;
+    });
+    this.camYaw = Math.PI;
+    this.populatePickups(this.hc, 'hc');
+    // 全アイテムのテンプレートは遅延生成
+    this.loading = '';
+    this.addFeed('ホームセンターに到着！ 3分以内に日用品を集めよう。', 'info');
+    this.last = performance.now();
+    const loop = (t: number) => {
+      if (this.disposed) return;
+      this.raf = requestAnimationFrame(loop);
+      const dt = Math.min(0.05, (t - this.last) / 1000);
+      this.last = t;
+      this.step(dt);
+      this.renderer.render(this.scene, this.camera);
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+
+  setupWorldLighting() {
+    if (this.world === this.hc) {
+      this.scene.fog = new THREE.Fog(0xd8d6d0, 60, 160);
+      this.sun.intensity = 2.0;
+      this.hemi.intensity = 0.7;
+    } else {
+      this.scene.fog = new THREE.Fog(0xc4d6e8, 120, 480);
+      this.sun.intensity = 2.8;
+      this.hemi.intensity = 0.5;
+    }
+  }
+
+  makeFighter(def: CharDef, name: string, isPlayer: boolean): Fighter {
+    const rig = makeRig(def);
+    this.scene.add(rig.root);
+    const f: Fighter = {
+      id: this.fighterId++,
+      name,
+      char: def,
+      isPlayer,
+      pos: new THREE.Vector3(),
+      vy: 0,
+      yaw: 0,
+      hp: MATCH.maxHp,
+      maxHp: MATCH.maxHp,
+      coins: 0,
+      coinAcc: 0,
+      alive: true,
+      inv: [],
+      slotMax: def.slots,
+      eq: -1,
+      rig,
+      onGround: true,
+      atkT: 0,
+      atkDur: 0.6,
+      atkKind: 'swing',
+      atkHit: 0,
+      atkSpecial: false,
+      spCd: 0,
+      skillCd: 0,
+      skillT: 0,
+      toggle: false,
+      dotT: 0,
+      dotDps: 0,
+      dotSrc: null,
+      slowT: 0,
+      pend: null,
+      hitT: 0,
+      deadT: 0,
+      phase: 0,
+      speed: 0,
+      skillAnim: 0,
+      elimAt: 0,
+      killedBy: '',
+      nameplate: null,
+      plateKey: '',
+      contactCd: new Map(),
+      ai: { tx: 0, tz: 0, wait: 0, stuckT: 0, lastX: 0, lastZ: 0, sidestep: 0, sideDir: 1, mode: 'wander', wantItems: this.rng.int(3, def.slots - 3), jumpT: 0, thinkT: 0, target: null, atkCd: 0 },
+    };
+    if (!isPlayer) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(document.createElement('canvas')), transparent: true, depthWrite: false }));
+      sp.scale.set(1.8, 0.45, 1);
+      sp.position.y = def.height + 0.5;
+      rig.root.add(sp);
+      f.nameplate = sp;
+    }
+    this.fighters.push(f);
+    return f;
+  }
+
+  updatePlate(f: Fighter) {
+    if (!f.nameplate) return;
+    const key = `${Math.ceil(f.hp / 5)}|${f.coins}|${f.alive}`;
+    if (key === f.plateKey) return;
+    f.plateKey = key;
+    const mat = f.nameplate.material as THREE.SpriteMaterial;
+    const c = (mat.map as THREE.CanvasTexture).image as HTMLCanvasElement;
+    c.width = 256;
+    c.height = 64;
+    const g = c.getContext('2d')!;
+    g.clearRect(0, 0, 256, 64);
+    g.fillStyle = 'rgba(0,0,0,0.5)';
+    g.fillRect(0, 0, 256, 64);
+    g.fillStyle = '#fff';
+    g.font = 'bold 20px sans-serif';
+    g.textAlign = 'center';
+    g.fillText(`${f.name.slice(0, 14)}  🪙${f.coins}`, 128, 24);
+    g.fillStyle = '#333';
+    g.fillRect(12, 38, 232, 16);
+    g.fillStyle = f.hp > 50 ? '#3adc5a' : f.hp > 25 ? '#f0c020' : '#e03030';
+    g.fillRect(12, 38, (232 * Math.max(0, f.hp)) / f.maxHp, 16);
+    (mat.map as THREE.CanvasTexture).needsUpdate = true;
+  }
+
+  // ====== ピックアップ ======
+  populatePickups(w: World, kind: 'hc' | 'city') {
+    this.pickups = this.pickups.filter((p) => {
+      if (p.obj) this.scene.remove(p.obj);
+      return false;
+    });
+    const rng = this.rng;
+    const spawns = rng.shuffle(w.spawns.slice());
+    const cap = kind === 'hc' ? 780 : 380;
+    for (const s of spawns.slice(0, cap)) {
+      if (kind === 'city' && !rng.chance(0.9)) continue;
+      const weapon = rng.chance(kind === 'hc' ? 0.07 : 0.09);
+      const def = weapon ? rng.pick(WEAPONS) : rng.pick(ITEMS);
+      this.pickups.push({ kind: 'item', def, dur: def.maxDur, value: 0, pos: new THREE.Vector3(s.x, s.y, s.z), obj: null, taken: false, shelf: s.kind === 'shelf', yaw: rng.range(0, 6.28), born: 0, lift: 0 });
+    }
+    if (kind === 'city') {
+      const coins = rng.shuffle(w.coinSpots.slice()).slice(0, 360);
+      for (const c of coins) {
+        const v = rng.pick([1, 1, 1, 1, 1, 2, 2, 3, 5]);
+        this.pickups.push({ kind: 'coin', value: v, pos: new THREE.Vector3(c.x, c.y + 0.5, c.z), obj: null, taken: false, shelf: false, yaw: 0, born: 0, lift: 0 });
+      }
+    }
+  }
+
+  markGeo = new THREE.OctahedronGeometry(0.045);
+  markMat = new THREE.MeshBasicMaterial({ color: 0x9fe8ff, transparent: true, opacity: 0.9, depthWrite: false });
+  coinMat = new THREE.MeshStandardMaterial({ color: 0xf2c230, roughness: 0.25, metalness: 1, emissive: new THREE.Color(0xc89010), emissiveIntensity: 0.35 });
+  coinGeo = (() => {
+    const g = new THREE.CylinderGeometry(0.26, 0.26, 0.06, 28);
+    g.rotateX(Math.PI / 2);
+    return g;
+  })();
+  coinFace = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#f6d050';
+    g.fillRect(0, 0, 128, 128);
+    g.strokeStyle = '#a87010';
+    g.lineWidth = 8;
+    g.beginPath();
+    g.arc(64, 64, 52, 0, 6.3);
+    g.stroke();
+    g.fillStyle = '#a87010';
+    g.font = 'bold 84px sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('T', 64, 70);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return new THREE.MeshStandardMaterial({ map: t, roughness: 0.3, metalness: 0.9, emissive: new THREE.Color(0xb07810), emissiveIntensity: 0.3 });
+  })();
+
+  makePickupObj(p: Pickup): THREE.Object3D {
+    const root = new THREE.Group();
+    if (p.kind === 'coin') {
+      const m = new THREE.Mesh(this.coinGeo, [this.coinMat, this.coinFace, this.coinFace] as unknown as THREE.Material);
+      const s = 1 + Math.min(1, (p.value - 1) * 0.15);
+      m.scale.setScalar(s);
+      root.add(m);
+      if (p.value >= 3) {
+        const m2 = m.clone();
+        m2.position.set(0.18, -0.12, 0.1);
+        m2.rotation.y = 0.8;
+        root.add(m2);
+      }
+      const halo = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.55, 20), new THREE.MeshBasicMaterial({ color: 0xffe070, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }));
+      halo.rotation.x = -Math.PI / 2;
+      halo.position.y = -0.4;
+      root.add(halo);
+    } else {
+      const t = itemTemplate(p.def!);
+      const inst = t.clone();
+      inst.traverse((o) => {
+        o.castShadow = false;
+      });
+      const ud = t.userData as { height: number; minX: number; minY: number; width: number };
+      const wrap = new THREE.Group();
+      let sc = 1;
+      if (p.shelf && ud.height > 0.9) sc = 0.9 / ud.height;
+      inst.scale.multiplyScalar(sc);
+      if (ud.height > 0.5) {
+        wrap.rotation.z = Math.PI / 2;
+        p.lift = -ud.minX * sc;
+        wrap.add(inst);
+      } else {
+        wrap.add(inst);
+        p.lift = -ud.minY * sc;
+      }
+      root.add(wrap);
+      const mk = new THREE.Mesh(this.markGeo, this.markMat);
+      mk.position.y = (p.shelf ? 0.3 : 0.5) - p.lift;
+      mk.scale.set(1, 1.6, 1);
+      root.add(mk);
+      if (!p.shelf) {
+        const ring = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.42, 24), new THREE.MeshBasicMaterial({ color: p.def!.weapon ? 0xffffff : 0x70d0ff, transparent: true, opacity: 0.3, side: THREE.DoubleSide, depthWrite: false }));
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.03;
+        root.add(ring);
+        (root.userData as { ring: THREE.Object3D }).ring = ring;
+      }
+    }
+    return root;
+  }
+
+  updatePickups(dt: number, fine: boolean) {
+    const px = this.camFocus().x,
+      pz = this.camFocus().z;
+    let made = 0;
+    for (const p of this.pickups) {
+      if (p.taken) continue;
+      const dx = p.pos.x - px,
+        dz = p.pos.z - pz;
+      const near = dx * dx + dz * dz < 55 * 55;
+      if (near && !p.obj && made < 14 && fine) {
+        p.obj = this.makePickupObj(p);
+        this.scene.add(p.obj);
+        made++;
+      }
+      if (p.obj) {
+        p.obj.visible = near;
+        if (!near) {
+          this.scene.remove(p.obj);
+          p.obj = null;
+          continue;
+        }
+        if (p.kind === 'coin') {
+          p.obj.position.set(p.pos.x, p.pos.y + Math.sin(this.clock * 2.5 + p.pos.x) * 0.08, p.pos.z);
+          p.obj.rotation.y = this.clock * 2.2 + p.pos.z;
+        } else {
+          p.obj.position.set(p.pos.x, p.pos.y + p.lift + (p.shelf ? 0.0 : 0.0), p.pos.z);
+          p.obj.rotation.y = p.yaw + (p.shelf ? 0 : 0);
+        }
+      }
+    }
+    void dt;
+  }
+
+  camFocus() {
+    return this.player.alive || !this.ghost.free ? (this.player.alive ? this.player.pos : this.spectateTarget()?.pos || this.player.pos) : this.ghost.pos;
+  }
+  spectateTarget(): Fighter | null {
+    const alive = this.fighters.filter((f) => f.alive && !f.isPlayer);
+    if (!alive.length) return null;
+    return alive[((this.ghost.target % alive.length) + alive.length) % alive.length];
+  }
+
+  dropCoins(pos: THREE.Vector3, value: number) {
+    if (value <= 0) return;
+    // 複数の山に分割
+    let rest = value;
+    while (rest > 0) {
+      const v = Math.min(rest, rest > 20 ? 10 : rest > 8 ? 5 : rest);
+      rest -= v;
+      const a = this.rng.range(0, 6.28),
+        r = this.rng.range(0.3, 1.8);
+      const x = pos.x + Math.cos(a) * r,
+        z = pos.z + Math.sin(a) * r;
+      const y = Math.max(this.world.groundAt(x, z, pos.y + 0.5, 1.0), pos.y - 0.1) + 0.5;
+      this.pickups.push({ kind: 'coin', value: v, pos: new THREE.Vector3(x, y, z), obj: null, taken: false, shelf: false, yaw: 0, born: this.clock, lift: 0 });
+    }
+  }
+
+  // ====== 戦闘 ======
+  held(f: Fighter): ItemInst | null {
+    return f.eq >= 0 && f.eq < f.inv.length ? f.inv[f.eq] : null;
+  }
+  addFeed(msg: string, cls = '') {
+    this.feed.push({ t: this.clock, msg, cls });
+    if (this.feed.length > 7) this.feed.shift();
+  }
+  beep(freq: number, dur = 0.08, type: OscillatorType = 'square', vol = 0.04) {
+    try {
+      if (!this.audio) this.audio = new AudioContext();
+      const a = this.audio;
+      const o = a.createOscillator(),
+        g = a.createGain();
+      o.type = type;
+      o.frequency.value = freq;
+      g.gain.value = vol;
+      g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + dur);
+      o.connect(g);
+      g.connect(a.destination);
+      o.start();
+      o.stop(a.currentTime + dur);
+    } catch {
+      /* noop */
+    }
+  }
+
+  equip(f: Fighter, slot: number) {
+    if (!f.alive) return;
+    if (slot < 0 || slot >= f.inv.length) {
+      f.eq = -1;
+      this.refreshHeld(f);
+      return;
+    }
+    const it = f.inv[slot];
+    if (this.phase === 'prep') {
+      if (f.isPlayer) this.addFeed('準備フェーズでは道具を握れません（本編で使用）。', 'warn');
+      return;
+    }
+    if (it.def.heal) {
+      // 回復アイテム: 使用して消費
+      f.hp = Math.min(f.maxHp, f.hp + it.def.heal);
+      f.inv.splice(slot, 1);
+      if (f.eq >= f.inv.length) f.eq = -1;
+      if (f.eq > slot) f.eq--;
+      this.refreshHeld(f);
+      if (f.isPlayer) {
+        this.addFeed(`${it.def.name}を使った！ HP+${it.def.heal}`, 'good');
+        this.beep(880, 0.15, 'sine', 0.06);
+      }
+      return;
+    }
+    f.eq = slot;
+    this.refreshHeld(f);
+    if (it.def.weapon && this.phase === 'main') {
+      // 凶器を握った瞬間に即アウト
+      this.addFeed(`${f.name}は凶器「${it.def.name}」を握った！ 即アウト！`, 'bad');
+      this.eliminate(f, null, '凶器を使用');
+    }
+  }
+  refreshHeld(f: Fighter) {
+    const it = this.held(f);
+    if (!it) {
+      setHeld(f.rig, null);
+      return;
+    }
+    const t = itemTemplate(it.def);
+    const inst = t.clone();
+    inst.traverse((o) => (o.castShadow = true));
+    setHeld(f.rig, inst, (t.userData as { grip: number }).grip);
+  }
+
+  dmgMult(f: Fighter, def: ItemDef) {
+    let m = 1;
+    if (f.char.id === 'takeshi' && f.toggle && def.attr === '硬') m *= 1.05;
+    if (f.char.id === 'god' && f.toggle && def.attr === '硬') m *= 1.1;
+    if (f.char.id === 'yagyu' && def.attr === '柔') m *= 1.05;
+    return m;
+  }
+
+  startAttack(f: Fighter, special = false) {
+    if (!f.alive || f.atkT > 0 || this.phase !== 'main') return;
+    const it = this.held(f);
+    if (special) {
+      if (!it || f.spCd > 0) return;
+      const k = it.def.special.kind;
+      f.atkSpecial = true;
+      f.atkKind = k === 'smash' ? 'special' : k === 'combo' ? 'spin' : 'punch';
+      f.atkDur = k === 'smash' ? 1.0 : k === 'combo' ? 0.9 : 0.7;
+      f.spCd = 6;
+      if (f.isPlayer) this.addFeed(`必殺技！ ${it.def.special.name}`, 'good');
+    } else {
+      f.atkSpecial = false;
+      f.atkKind = it ? 'swing' : 'punch';
+      f.atkDur = it ? 0.62 : 0.4;
+    }
+    f.atkT = 0.0001;
+    f.atkHit = 0;
+    // 神: 発動・攻撃時に5%で自爆
+    if (f.char.id === 'god' && f.toggle && Math.random() < 0.05) {
+      this.hurt(f, 50, null, { direct: false });
+      if (f.isPlayer) this.addFeed('神パンチの反動！ 50ダメージ！', 'bad');
+    }
+    // 自動エイム
+    const tgt = this.nearestEnemy(f, 5, f.isPlayer ? 1.1 : 3.2, f.isPlayer ? this.camYaw : f.yaw);
+    if (tgt) f.yaw = Math.atan2(tgt.pos.x - f.pos.x, tgt.pos.z - f.pos.z);
+    else if (f.isPlayer) f.yaw = this.camYaw;
+  }
+
+  nearestEnemy(f: Fighter, range: number, cone: number, yaw: number): Fighter | null {
+    let best: Fighter | null = null,
+      bd = range;
+    for (const o of this.fighters) {
+      if (o === f || !o.alive) continue;
+      const dx = o.pos.x - f.pos.x,
+        dz = o.pos.z - f.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > bd || Math.abs(o.pos.y - f.pos.y) > 2.5) continue;
+      if (Math.abs(angDiff(yaw, Math.atan2(dx, dz))) > cone) continue;
+      bd = d;
+      best = o;
+    }
+    return best;
+  }
+
+  /** 攻撃判定 (近接) */
+  doHit(f: Fighter) {
+    const it = this.held(f);
+    const kind = f.atkSpecial && it ? it.def.special.kind : 'normal';
+    let atk = it ? it.def.atk : 4;
+    atk *= it ? this.dmgMult(f, it.def) : 1;
+    if (f.char.id === 'kusa' && Math.random() < 0.5) atk *= 1.02;
+    if (f.atkSpecial && it) atk *= it.def.special.power;
+    const height = it ? (itemTemplate(it.def).userData as { height: number }).height : 0;
+    const reach = 2.0 + Math.min(1.1, height * 0.55) + (kind === 'smash' ? 1.3 : kind === 'splash' ? 4.0 : 0);
+    const cone = kind === 'smash' ? 1.4 : kind === 'splash' ? 0.5 : 0.95;
+    let hits = 0;
+    for (const o of this.fighters) {
+      if (o === f || !o.alive) continue;
+      const dx = o.pos.x - f.pos.x,
+        dz = o.pos.z - f.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > reach || Math.abs(o.pos.y - f.pos.y) > 2.2) continue;
+      if (d > 0.7 && Math.abs(angDiff(f.yaw, Math.atan2(dx, dz))) > cone) continue;
+      // 壁越し判定
+      const from = new THREE.Vector3(f.pos.x, f.pos.y + 1.2, f.pos.z);
+      const dir = new THREE.Vector3(dx, o.pos.y - f.pos.y, dz).normalize();
+      if (this.world.raycast(from, dir, d) < d - 0.3) continue;
+      let dmg = atk;
+      if (kind === 'combo') dmg = atk / 2.4;
+      if (kind === 'splash') dmg = atk * 0.5;
+      this.hurt(o, dmg, f, { direct: true, knock: kind === 'smash' ? 9 : kind === 'combo' ? 3 : 5, dir: [dx / (d || 1), dz / (d || 1)] });
+      if (kind === 'splash') {
+        o.dotT = 4;
+        o.dotDps = 5 + atk * 0.1;
+        o.dotSrc = f;
+        o.slowT = 3;
+      }
+      hits++;
+    }
+    if (it && f.atkHit === 0) {
+      // 耐久消費 (ヒットごとに1回)
+      it.dur -= f.atkSpecial ? 3 : 1;
+      if (it.dur <= 0) {
+        const nm = it.def.name;
+        f.inv.splice(f.eq, 1);
+        f.eq = -1;
+        this.refreshHeld(f);
+        if (f.isPlayer) this.addFeed(`${nm}が壊れた！`, 'warn');
+      }
+    }
+    if (hits && f.isPlayer) {
+      this.beep(220, 0.08, 'sawtooth', 0.06);
+      this.shake = Math.max(this.shake, kind === 'smash' ? 0.35 : 0.12);
+    }
+    f.atkHit++;
+  }
+
+  hurt(t: Fighter, dmg: number, src: Fighter | null, o: { direct?: boolean; knock?: number; dir?: number[] } = {}) {
+    if (!t.alive || this.phase !== 'main') return;
+    t.hp -= dmg;
+    t.hitT = 1;
+    if (t.isPlayer) {
+      this.hurtFlash = Math.min(1, this.hurtFlash + dmg / 30 + 0.2);
+      this.beep(110, 0.15, 'sawtooth', 0.07);
+    }
+    if (o.knock && o.dir) {
+      const kx = o.dir[0] * o.knock,
+        kz = o.dir[1] * o.knock;
+      t.pos.x += kx * 0.07;
+      t.pos.z += kz * 0.07;
+      t.vy = Math.max(t.vy, o.knock > 6 ? 5 : 2);
+      t.onGround = false;
+      this.world.pushOut(t.pos, R, HGT, STEP);
+    }
+    if (o.direct && src) {
+      t.pend = { src, t: 0.7 };
+      if (src.char.id === 'chaos' && false) return;
+    }
+    if (t.hp <= 0) this.eliminate(t, src, src ? `${src.name}に倒された` : '力尽きた');
+  }
+
+  eliminate(t: Fighter, killer: Fighter | null, why: string) {
+    if (!t.alive) return;
+    t.alive = false;
+    t.hp = Math.max(0, t.hp);
+    t.deadT = 0.001;
+    t.elimAt = this.clock;
+    t.killedBy = why;
+    t.atkT = 0;
+    this.equipNone(t);
+    if (killer && killer !== t && killer.alive) {
+      this.gainCoins(killer, t.coins);
+      this.addFeed(`${killer.name} が ${t.name} を倒した！ 🪙${t.coins}獲得`, 'bad');
+    } else {
+      this.dropCoins(t.pos, t.coins);
+      this.addFeed(`${t.name} 脱落（${why}）`, 'bad');
+    }
+    t.coins = 0;
+    t.pend = null;
+    if (t.isPlayer) {
+      this.ghost.pos.copy(t.pos).add(new THREE.Vector3(0, 3, 0));
+      this.ghost.yaw = this.camYaw;
+      this.ghost.pitch = -0.3;
+      this.addFeed('あなたは幽霊になった。残りのCPU戦を観戦できます。', 'info');
+    }
+    this.updatePlate(t);
+    this.checkEnd();
+  }
+  equipNone(f: Fighter) {
+    f.eq = -1;
+    setHeld(f.rig, null);
+  }
+
+  gainCoins(f: Fighter, v: number) {
+    if (v <= 0) return;
+    f.coins += v;
+    f.coinAcc += v;
+    if (f.char.id === 'kusa' && f.skillT > 0) {
+      while (f.coinAcc >= 10) {
+        f.coinAcc -= 10;
+        f.hp = Math.min(f.maxHp, f.hp + f.maxHp * 0.05);
+      }
+    } else if (f.coinAcc >= 10) f.coinAcc %= 10;
+  }
+
+  useSkill(f: Fighter) {
+    if (!f.alive) return;
+    const id = f.char.id;
+    if (id === 'takeshi' || id === 'god') {
+      f.toggle = !f.toggle;
+      if (id === 'god' && f.toggle && Math.random() < 0.05) {
+        this.hurt(f, 50, null);
+        if (f.isPlayer) this.addFeed('神パンチ発動の反動！ 50ダメージ！', 'bad');
+      }
+      f.skillAnim = 0.01;
+      if (f.isPlayer) this.addFeed(`${f.char.active.name.slice(0, 20)}${f.toggle ? ' ON' : ' OFF'}`, 'info');
+      return;
+    }
+    if (f.skillCd > 0 || f.skillT > 0 || this.phase !== 'main') return;
+    f.skillAnim = 0.01;
+    if (id === 'kusa') {
+      f.skillT = f.char.active.dur;
+      f.coinAcc = 0;
+    } else if (id === 'chaos') {
+      f.skillT = f.char.active.dur;
+      f.rig.aura && (f.rig.aura.userData.on = true);
+    } else if (id === 'yagyu') {
+      f.skillCd = f.char.active.cd;
+      let got = 0;
+      for (const o of this.fighters) {
+        if (o === f || !o.alive || o.pos.distanceTo(f.pos) > 10) continue;
+        const v = Math.max(o.coins > 0 ? 1 : 0, Math.floor(o.coins * 0.1));
+        o.coins -= v;
+        got += v;
+        o.hitT = 0.6;
+      }
+      this.gainCoins(f, got);
+      if (f.isPlayer) this.addFeed(got ? `コインスイトール！ 🪙${got}吸収` : 'コインスイトール！ 近くに敵がいない', got ? 'good' : 'warn');
+    }
+    if (f.isPlayer) {
+      this.addFeed(`スキル発動：${f.char.active.name}`, 'good');
+      this.beep(520, 0.2, 'triangle', 0.06);
+    }
+  }
+
+  pickup(f: Fighter, p: Pickup): boolean {
+    if (p.taken) return false;
+    if (p.kind === 'coin') {
+      p.taken = true;
+      this.gainCoins(f, p.value);
+      if (f.isPlayer) this.beep(1200, 0.06, 'sine', 0.04);
+    } else {
+      if (f.inv.length >= f.slotMax) {
+        if (f.isPlayer) this.addFeed('ストレージボックスが満杯です！', 'warn');
+        return false;
+      }
+      p.taken = true;
+      f.inv.push({ def: p.def!, dur: p.dur ?? p.def!.maxDur });
+      if (f.isPlayer) {
+        this.addFeed(`${p.def!.name} を拾った`, 'good');
+        this.beep(660, 0.08, 'triangle', 0.05);
+      }
+    }
+    if (p.obj) {
+      this.scene.remove(p.obj);
+      p.obj = null;
+    }
+    return true;
+  }
+
+  dropItem(f: Fighter, slot: number) {
+    if (slot < 0 || slot >= f.inv.length) return;
+    const it = f.inv.splice(slot, 1)[0];
+    if (f.eq === slot) f.eq = -1;
+    else if (f.eq > slot) f.eq--;
+    this.refreshHeld(f);
+    const fx = Math.sin(f.yaw) * 1.2,
+      fz = Math.cos(f.yaw) * 1.2;
+    const x = f.pos.x + fx,
+      z = f.pos.z + fz;
+    this.pickups.push({ kind: 'item', def: it.def, dur: it.dur, value: 0, pos: new THREE.Vector3(x, this.world.groundAt(x, z, f.pos.y + 1, 1), z), obj: null, taken: false, shelf: false, yaw: this.rng.range(0, 6), born: this.clock, lift: 0 });
+  }
+
+  shopPrice(f: Fighter, d: ItemDef) {
+    return Math.round((d.price || 0) * (f.char.id === 'god' ? 1.5 : 1));
+  }
+  buy(f: Fighter, id: number): string {
+    const d = HEALS.find((h) => h.id === id);
+    if (!d) return '';
+    if (this.phase !== 'main') return '買い物は本編フェーズのみです';
+    const price = this.shopPrice(f, d);
+    if (f.inv.length >= f.slotMax) return 'ストレージボックスに空きがありません！';
+    if (f.coins < price) return 'Tコインが足りません';
+    f.coins -= price;
+    f.inv.push({ def: d, dur: 1 });
+    if (f.isPlayer) {
+      this.addFeed(`${d.name}を購入（-${price}コイン）`, 'good');
+      this.beep(740, 0.1, 'triangle', 0.05);
+    }
+    return `${d.name}を購入しました`;
+  }
+
+  // ====== フェーズ ======
+  startMain() {
+    this.phase = 'main';
+    this.tLeft = MATCH.main;
+    this.scene.remove(this.hc.group);
+    this.scene.add(this.city.group);
+    this.world = this.city;
+    this.setupWorldLighting();
+    this.populatePickups(this.city, 'city');
+    const starts = this.rng.shuffle(this.city.starts.slice());
+    this.fighters.forEach((f, i) => {
+      const s = starts[i % starts.length];
+      f.pos.set(s.x, 0.2, s.z);
+      f.vy = 0;
+      f.hp = f.maxHp;
+      f.eq = -1;
+      setHeld(f.rig, null);
+      f.ai.mode = 'wander';
+      f.ai.thinkT = 0;
+      f.ai.target = null;
+    });
+    this.camYaw = 0;
+    this.addFeed('本編開始！ 舞台は『新東京』。10分間、Tコインを集めて生き残れ！', 'info');
+    this.addFeed('⚠ 凶器を握ると即アウト。収納内の「凶器」に注意。B：ショップ', 'warn');
+    this.beep(440, 0.3, 'sawtooth', 0.06);
+  }
+
+  checkEnd() {
+    if (this.phase !== 'main') return;
+    const alive = this.fighters.filter((f) => f.alive);
+    if (alive.length <= 1) this.endMatch();
+  }
+  endMatch() {
+    if (this.phase === 'ended') return;
+    this.phase = 'ended';
+    const rank = [...this.fighters].sort((a, b) => (a.alive === b.alive ? b.coins - a.coins || b.elimAt - a.elimAt : a.alive ? -1 : 1));
+    this.winner = rank[0].name + `（🪙${rank[0].coins}）`;
+    this.place = rank.indexOf(this.player) + 1;
+    this.addFeed(`試合終了！ 優勝：${this.winner}`, 'info');
+    document.exitPointerLock?.();
+  }
+
+  // ====== 更新 ======
+  step(dt: number) {
+    this.clock += dt;
+    // フェーズ時間
+    if (this.phase !== 'ended') {
+      this.tLeft -= dt;
+      if (this.tLeft <= 0) {
+        if (this.phase === 'prep') this.startMain();
+        else this.endMatch();
+      }
+    }
+    for (const f of this.fighters) {
+      if (!f.isPlayer && f.alive && this.phase !== 'ended') this.aiUpdate(f, dt);
+    }
+    this.playerInput(dt);
+    for (const f of this.fighters) this.updateFighter(f, dt);
+    this.combatTick(dt);
+    // ピックアップ
+    this.pickupTick(dt);
+    this.updatePickups(dt, true);
+    this.world.animated.forEach((fn) => fn(this.clock, dt));
+    this.updateCamera(dt);
+    // 影の追従
+    const c = this.camFocus();
+    this.sun.position.set(c.x + 28, c.y + 55, c.z + 18);
+    this.sun.target.position.set(c.x, c.y, c.z);
+    this.hurtFlash = Math.max(0, this.hurtFlash - dt * 1.5);
+    this.shake = Math.max(0, this.shake - dt * 1.5);
+    this.hudT -= dt;
+    if (this.hudT <= 0) {
+      this.hudT = 0.1;
+      this.emitHud();
+    }
+  }
+
+  playerInput(dt: number) {
+    const p = this.player;
+    if (!p.alive) {
+      // 幽霊カメラ操作（キーボードとタッチ操作の両方に対応）
+      const g = this.ghost;
+      g.yaw -= this.mouseDX * 0.0025;
+      g.pitch = clamp(g.pitch - this.mouseDY * 0.0025, -1.4, 1.4);
+      this.mouseDX = this.mouseDY = 0;
+      if (g.free) {
+        const sp = (this.keys.has('ShiftLeft') || this.touchSprint ? 40 : 14) * dt;
+        const fw = new THREE.Vector3(Math.sin(g.yaw) * Math.cos(g.pitch), Math.sin(g.pitch), Math.cos(g.yaw) * Math.cos(g.pitch));
+        const rt = new THREE.Vector3(-Math.cos(g.yaw), 0, Math.sin(g.yaw));
+        let mx = this.touchMX,
+          mz = this.touchMZ;
+        if (this.keys.has('KeyW')) mz += 1;
+        if (this.keys.has('KeyS')) mz -= 1;
+        if (this.keys.has('KeyD')) mx += 1;
+        if (this.keys.has('KeyA')) mx -= 1;
+        const len = Math.hypot(mx, mz);
+        if (len > 0) {
+          mx /= len;
+          mz /= len;
+          g.pos.addScaledVector(fw, mz * sp);
+          g.pos.addScaledVector(rt, mx * sp);
+        }
+        if (this.keys.has('Space')) g.pos.y += sp;
+        if (this.keys.has('ControlLeft')) g.pos.y -= sp;
+        const gh = this.world.terrain(g.pos.x, g.pos.z);
+        g.pos.y = Math.max(g.pos.y, gh + 0.5);
+      }
+      return;
+    }
+    this.camYaw -= this.mouseDX * 0.0025;
+    this.camPitch = clamp(this.camPitch + this.mouseDY * 0.0022, -0.6, 1.2);
+    this.mouseDX = this.mouseDY = 0;
+    if (this.attackHeld) this.startAttack(p, false);
+    let mx = this.touchMX,
+      mz = this.touchMZ;
+    if (this.keys.has('KeyW')) mz += 1;
+    if (this.keys.has('KeyS')) mz -= 1;
+    if (this.keys.has('KeyD')) mx += 1;
+    if (this.keys.has('KeyA')) mx -= 1;
+    const len = Math.hypot(mx, mz);
+    const fx = Math.sin(this.camYaw),
+      fz = Math.cos(this.camYaw);
+    const rx = -Math.cos(this.camYaw),
+      rz = Math.sin(this.camYaw);
+    let wx = 0,
+      wz = 0;
+    if (len > 0) {
+      wx = (fx * mz + rx * mx) / len;
+      wz = (fz * mz + rz * mx) / len;
+    }
+    const sprint = this.touchSprint || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    this.moveFighter(p, wx, wz, sprint ? 8.2 : 5.4, dt, true);
+    if (this.keys.has('Space') && p.onGround) {
+      p.vy = 8.2;
+      p.onGround = false;
+    }
+  }
+
+  moveFighter(f: Fighter, wx: number, wz: number, speed: number, dt: number, turn: boolean) {
+    const slow = f.slowT > 0 ? 0.55 : 1;
+    const water = this.world.water && this.world.water.test(f.pos.x, f.pos.z) && f.pos.y < this.world.water.y - 0.2 ? 0.6 : 1;
+    const atkSlow = f.atkT > 0 ? 0.35 : 1;
+    const sp = speed * slow * water * atkSlow;
+    const moving = wx !== 0 || wz !== 0;
+    if (moving) {
+      f.pos.x += wx * sp * dt;
+      f.pos.z += wz * sp * dt;
+      if (turn && f.atkT <= 0) {
+        const ty = Math.atan2(wx, wz);
+        f.yaw += angDiff(f.yaw, ty) * Math.min(1, dt * 14);
+      }
+    }
+    f.speed += ((moving ? clamp(sp / 8, 0.25, 1) : 0) - f.speed) * Math.min(1, dt * 10);
+    if (moving) f.phase += dt * (6 + sp * 0.9);
+  }
+
+  updateFighter(f: Fighter, dt: number) {
+    if (f.alive || f.deadT > 0) {
+      // 重力・接地
+      const w = this.world;
+      w.pushOut(f.pos, R, HGT, STEP);
+      f.vy -= G * dt;
+      f.pos.y += f.vy * dt;
+      if (f.vy > 0) {
+        const c = w.ceilingAt(f.pos.x, f.pos.z, f.pos.y + HGT);
+        if (f.pos.y + HGT + f.vy * dt >= c) f.vy = 0;
+      }
+      const gr = w.groundAt(f.pos.x, f.pos.z, f.pos.y, STEP);
+      if (f.pos.y <= gr + 0.001) {
+        f.pos.y = gr;
+        f.vy = Math.max(0, f.vy < -2 ? 0 : f.vy);
+        f.onGround = true;
+      } else if (f.pos.y - gr > 0.08) f.onGround = false;
+      else f.onGround = true;
+      // 死亡地点の落下防止
+      if (f.pos.y < -30) f.pos.y = 0;
+    }
+    // タイマー
+    f.spCd = Math.max(0, f.spCd - dt);
+    f.skillCd = Math.max(0, f.skillCd - dt);
+    if (f.skillT > 0) {
+      f.skillT -= dt;
+      if (f.skillT <= 0) {
+        f.skillCd = f.char.active.cd;
+        if (f.rig.aura && f.char.id === 'chaos') f.rig.aura.userData.on = false;
+      }
+    }
+    f.slowT = Math.max(0, f.slowT - dt);
+    f.hitT = Math.max(0, f.hitT - dt * 3.5);
+    if (f.skillAnim > 0) f.skillAnim += dt * 2.2;
+    if (f.skillAnim > 1) f.skillAnim = 0;
+    if (f.alive) {
+      // 継続ダメージ
+      if (f.dotT > 0 && this.phase === 'main') {
+        f.dotT -= dt;
+        f.hp -= f.dotDps * dt;
+        if (f.hp <= 0) this.eliminate(f, f.dotSrc, f.dotSrc ? `${f.dotSrc.name}の継続ダメージ` : '継続ダメージ');
+      }
+      if (f.pend) {
+        f.pend.t -= dt;
+        if (f.pend.t <= 0) {
+          // 最後の一撃: コインドロップ (所持の5%)
+          if (f.coins > 0) {
+            const v = Math.max(1, Math.round(f.coins * 0.05));
+            f.coins -= v;
+            this.dropCoins(f.pos, v);
+            if (f.isPlayer) this.addFeed(`攻撃を受けて🪙${v}落とした！`, 'warn');
+          }
+          f.pend = null;
+        }
+      }
+      if (f.atkT > 0) {
+        f.atkT += dt / f.atkDur;
+        const k = f.atkKind;
+        const u = f.atkT;
+        if (f.atkSpecial && this.held(f)?.def.special.kind === 'combo') {
+          const n = Math.floor(u * 3.2);
+          if (n > f.atkHit && n <= 3) this.doHit(f);
+        } else if (f.atkHit === 0 && u >= (k === 'special' ? 0.6 : k === 'punch' ? 0.35 : 0.46)) this.doHit(f);
+        if (f.atkT >= 1) {
+          f.atkT = 0;
+          if (f.atkSpecial && f.atkHit === 0) this.doHit(f);
+        }
+      }
+      // 継続スキル（カオス）
+      if (f.char.id === 'chaos' && f.skillT > 0 && this.phase === 'main') {
+        for (const o of this.fighters) {
+          if (o === f || !o.alive) continue;
+          if (o.pos.distanceTo(f.pos) < 8) this.hurt(o, 3 * dt, f, { direct: false });
+        }
+      }
+    }
+    // ポーズ
+    const st: PoseState = {
+      t: this.clock + f.id,
+      phase: f.phase,
+      speed: f.alive ? f.speed : 0,
+      air: f.onGround ? 0 : f.vy > 0 ? 1 : -1,
+      atk: f.atkT,
+      atkKind: f.atkKind,
+      hit: f.hitT,
+      dead: f.deadT,
+      skill: f.skillAnim,
+    };
+    if (!f.alive && f.deadT > 0) f.deadT = Math.min(2, f.deadT + dt * 1.8);
+    pose(f.rig, st);
+    f.rig.root.position.copy(f.pos);
+    f.rig.root.rotation.y = f.yaw;
+    if (f.nameplate) {
+      f.nameplate.visible = f.alive && this.world.group.visible;
+      this.updatePlate(f);
+    }
+    // 他の人と衝突(押し合い)
+    if (f.alive) {
+      for (const o of this.fighters) {
+        if (o === f || !o.alive) continue;
+        const dx = o.pos.x - f.pos.x,
+          dz = o.pos.z - f.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < R * 2 && Math.abs(o.pos.y - f.pos.y) < 1.5 && d > 0.001) {
+          const push = (R * 2 - d) * 0.5;
+          f.pos.x -= (dx / d) * push;
+          f.pos.z -= (dz / d) * push;
+          // カオスパーク: ぶつかると20%で体力を削る
+          if (f.char.id === 'chaos' && this.phase === 'main') {
+            const cd = f.contactCd.get(o.id) || 0;
+            if (cd <= this.clock) {
+              f.contactCd.set(o.id, this.clock + 1);
+              if (Math.random() < 0.2) {
+                this.hurt(o, 4, f, { direct: false });
+                if (f.isPlayer) this.addFeed('カオスパーク！ 相手の体力を削った', 'good');
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  combatTick(_dt: number) {
+    void _dt;
+  }
+
+  pickupTick(_dt: number) {
+    void _dt;
+    for (const f of this.fighters) {
+      if (!f.alive) continue;
+      for (const p of this.pickups) {
+        if (p.taken || p.kind !== 'coin') continue;
+        if (this.clock - p.born < 1.2 && p.born > 0 && f.isPlayer && false) continue;
+        const dx = p.pos.x - f.pos.x,
+          dz = p.pos.z - f.pos.z;
+        if (dx * dx + dz * dz < 1.7 * 1.7 && Math.abs(p.pos.y - (f.pos.y + 0.9)) < 1.8) this.pickup(f, p);
+      }
+    }
+  }
+
+  nearestPickupItem(f: Fighter, range = 3.0): Pickup | null {
+    let best: Pickup | null = null,
+      bd = range * range;
+    for (const p of this.pickups) {
+      if (p.taken || p.kind !== 'item') continue;
+      const dx = p.pos.x - f.pos.x,
+        dz = p.pos.z - f.pos.z,
+        dy = p.pos.y - f.pos.y;
+      if (dy > 2.8 || dy < -1.5) continue;
+      const d = dx * dx + dz * dz;
+      if (d < bd) {
+        bd = d;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  // ====== CPU AI ======
+  aiUpdate(f: Fighter, dt: number) {
+    const ai = f.ai;
+    ai.thinkT -= dt;
+    ai.atkCd -= dt;
+    const w = this.world;
+    // スタック検出
+    ai.stuckT += dt;
+    if (ai.stuckT > 0.6) {
+      const moved = Math.hypot(f.pos.x - ai.lastX, f.pos.z - ai.lastZ);
+      if (moved < 0.5 && f.speed > 0.2 && ai.mode !== 'idle') {
+        ai.sidestep = 0.9;
+        ai.sideDir = Math.random() < 0.5 ? 1 : -1;
+        ai.jumpT = 0.1;
+        if (Math.random() < 0.4) ai.thinkT = 0;
+      }
+      ai.lastX = f.pos.x;
+      ai.lastZ = f.pos.z;
+      ai.stuckT = 0;
+    }
+    let tx = ai.tx,
+      tz = ai.tz;
+    let speed = 5.0;
+    if (this.phase === 'prep') {
+      if (ai.thinkT <= 0) {
+        ai.thinkT = 0.8 + Math.random();
+        if (f.inv.length >= ai.wantItems) {
+          ai.mode = 'idle';
+          // 入口付近で待機
+          ai.tx = f.pos.x + (Math.random() - 0.5) * 6;
+          ai.tz = clamp(f.pos.z + (Math.random() - 0.5) * 6, -25, 27);
+        } else {
+          // 近くの日用品へ(凶器は避ける)
+          let best: Pickup | null = null,
+            bd = 1e9;
+          for (const p of this.pickups) {
+            if (p.taken || p.kind !== 'item' || p.def!.weapon) continue;
+            const d = (p.pos.x - f.pos.x) ** 2 + (p.pos.z - f.pos.z) ** 2 + (Math.abs(p.pos.y - f.pos.y) > 3 ? 900 : 0) + Math.random() * 80;
+            if (d < bd) {
+              bd = d;
+              best = p;
+            }
+          }
+          if (best) {
+            ai.mode = 'item';
+            ai.tx = best.pos.x;
+            ai.tz = best.pos.z + 0.7;
+          }
+        }
+      }
+      if (ai.mode === 'item') {
+        const p = this.nearestPickupItem(f, 2.4);
+        if (p && !p.def!.weapon && f.inv.length < f.slotMax && f.inv.length < ai.wantItems) {
+          this.pickup(f, p);
+          ai.thinkT = 0;
+        }
+      }
+      speed = 5.2;
+    } else {
+      // 本編
+      const hpLow = f.hp < f.maxHp * 0.45;
+      if (hpLow) {
+        const hi = f.inv.findIndex((i) => i.def.heal);
+        if (hi >= 0) this.equip(f, hi);
+        else if (f.inv.length < f.slotMax) {
+          const aff = HEALS.filter((h) => this.shopPrice(f, h) <= f.coins);
+          if (aff.length) this.buy(f, aff[aff.length - 1].id);
+        }
+      }
+      // 装備選択
+      if (this.held(f) === null && f.eq === -1 && ai.thinkT <= 0) {
+        let bi = -1,
+          bs = 0;
+        f.inv.forEach((it, i) => {
+          if (it.def.weapon || it.def.heal) return;
+          const s = it.def.atk * Math.min(8, it.dur);
+          if (s > bs) {
+            bs = s;
+            bi = i;
+          }
+        });
+        if (bi >= 0) this.equip(f, bi);
+      }
+      if (ai.thinkT <= 0) {
+        ai.thinkT = 0.4 + Math.random() * 0.4;
+        // ターゲット探索
+        let best: Fighter | null = null,
+          bd = 42;
+        for (const o of this.fighters) {
+          if (o === f || !o.alive) continue;
+          const d = o.pos.distanceTo(f.pos);
+          if (d < bd && Math.abs(o.pos.y - f.pos.y) < 6) {
+            bd = d;
+            best = o;
+          }
+        }
+        ai.target = best && f.hp > f.maxHp * 0.25 ? best : null;
+        if (ai.target) ai.mode = 'fight';
+        else {
+          // コイン/アイテムを探す
+          let bp: Pickup | null = null,
+            bpd = 55 * 55;
+          for (const p of this.pickups) {
+            if (p.taken) continue;
+            if (p.kind === 'item' && (p.def!.weapon || f.inv.length >= f.slotMax - 2 || Math.random() < 0.5)) continue;
+            const d = (p.pos.x - f.pos.x) ** 2 + (p.pos.z - f.pos.z) ** 2 + Math.random() * 300;
+            if (d < bpd) {
+              bpd = d;
+              bp = p;
+            }
+          }
+          if (bp) {
+            ai.mode = 'loot';
+            ai.tx = bp.pos.x;
+            ai.tz = bp.pos.z;
+          } else if (ai.wait <= 0) {
+            ai.mode = 'wander';
+            const rc = [-160, -80, 0, 80, 160];
+            const rx = rc[Math.floor(Math.random() * 5)] + (Math.random() - 0.5) * 8;
+            const rz = f.pos.z + (Math.random() - 0.5) * 120;
+            if (Math.random() < 0.5) {
+              ai.tx = rx;
+              ai.tz = clamp(rz, -200, 200);
+            } else {
+              ai.tx = clamp(f.pos.x + (Math.random() - 0.5) * 120, -200, 200);
+              ai.tz = rc[Math.floor(Math.random() * 5)] + (Math.random() - 0.5) * 8;
+            }
+            if (ai.tz > 96 && ai.tz < 144 && Math.abs(ai.tz - 120) < 20) ai.tz = 80;
+          }
+        }
+        // スキル
+        if (f.char.id === 'kusa' || f.char.id === 'chaos') {
+          if (ai.target && f.skillCd <= 0 && f.skillT <= 0) this.useSkill(f);
+          if (f.char.id === 'kusa' && f.skillCd <= 0 && f.skillT <= 0 && f.coins > 5) this.useSkill(f);
+        }
+        if (f.char.id === 'yagyu' && f.skillCd <= 0 && ai.target && ai.target.coins > 3 && f.pos.distanceTo(ai.target.pos) < 9) this.useSkill(f);
+        if ((f.char.id === 'takeshi' || f.char.id === 'god') && !f.toggle && ai.target) {
+          if (f.char.id === 'takeshi') this.useSkill(f);
+        }
+      }
+      if (ai.mode === 'fight' && ai.target && ai.target.alive) {
+        const o = ai.target;
+        tx = o.pos.x;
+        tz = o.pos.z;
+        const d = Math.hypot(tx - f.pos.x, tz - f.pos.z);
+        const aim = Math.atan2(tx - f.pos.x, tz - f.pos.z);
+        if (d < 2.6) {
+          f.yaw += angDiff(f.yaw, aim) * Math.min(1, dt * 12);
+          if (ai.atkCd <= 0 && f.atkT <= 0) {
+            const it = this.held(f);
+            const sp = it && f.spCd <= 0 && Math.random() < 0.3;
+            this.startAttack(f, !!sp);
+            ai.atkCd = 0.5 + Math.random() * 0.6;
+          }
+        }
+        if (d > 48) ai.mode = 'wander';
+        speed = d < 2.2 ? 0 : 6.2;
+        ai.tx = tx;
+        ai.tz = tz;
+      } else if (ai.mode === 'fight') ai.mode = 'wander';
+      if (ai.mode === 'loot') {
+        const p = this.nearestPickupItem(f, 2.4);
+        if (p && !p.def!.weapon && f.inv.length < f.slotMax - 2) this.pickup(f, p);
+        if (Math.hypot(ai.tx - f.pos.x, ai.tz - f.pos.z) < 1.5) ai.thinkT = 0;
+      }
+    }
+    // 移動
+    tx = ai.tx;
+    tz = ai.tz;
+    let dx = tx - f.pos.x,
+      dz = tz - f.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (ai.mode === 'idle' && d < 1) speed = 0;
+    if (d < 1.0 && ai.mode !== 'fight') {
+      speed = 0;
+      if (ai.mode === 'wander') ai.thinkT = Math.min(ai.thinkT, 0.2);
+    }
+    if (d > 0.001) {
+      dx /= d;
+      dz /= d;
+    }
+    if (ai.sidestep > 0) {
+      ai.sidestep -= dt;
+      const sx = -dz * ai.sideDir,
+        sz = dx * ai.sideDir;
+      dx = dx * 0.3 + sx;
+      dz = dz * 0.3 + sz;
+      const l = Math.hypot(dx, dz) || 1;
+      dx /= l;
+      dz /= l;
+    }
+    // 前方に壁があるかチェック → 迂回
+    if (speed > 0 && f.onGround) {
+      const from = new THREE.Vector3(f.pos.x, f.pos.y + 0.9, f.pos.z);
+      const hit = w.raycast(from, new THREE.Vector3(dx, 0, dz), 1.4);
+      if (hit < 1.4 && ai.sidestep <= 0) {
+        ai.sidestep = 0.6;
+        ai.sideDir = Math.random() < 0.5 ? 1 : -1;
+        ai.jumpT = 0.05;
+      }
+    }
+    if (ai.jumpT > 0) {
+      ai.jumpT -= dt;
+      if (f.onGround && ai.jumpT <= 0 && Math.random() < 0.7) {
+        f.vy = 8;
+        f.onGround = false;
+      }
+    }
+    if (f.atkT > 0 && f.atkKind === 'special') speed = 0;
+    this.moveFighter(f, dx * (speed > 0 ? 1 : 0), dz * (speed > 0 ? 1 : 0), speed, dt, ai.mode !== 'fight');
+  }
+
+  // ====== カメラ ======
+  debugCam: { pos: THREE.Vector3; look: THREE.Vector3 } | null = null;
+  debugGallery(defs: ItemDef[], cols: number, y = 30) {
+    const grp = new THREE.Group();
+    const plat = new THREE.Mesh(new THREE.BoxGeometry(14, 0.2, 10), new THREE.MeshStandardMaterial({ color: 0xcfd2d6, roughness: 0.6 }));
+    plat.position.set(0, y - 0.1, 0);
+    grp.add(plat);
+    defs.forEach((d, i) => {
+      const o = itemTemplate(d).clone();
+      const c = i % cols,
+        r = Math.floor(i / cols);
+      o.position.set((c - (cols - 1) / 2) * 0.62, y, -r * 0.7 + 1.0);
+      o.rotation.y = -0.5;
+      grp.add(o);
+    });
+    this.scene.add(grp);
+    this.phase = 'ended';
+    this.player.rig.root.visible = false;
+    this.debugCam = { pos: new THREE.Vector3(0, y + 1.9, 3.3), look: new THREE.Vector3(0, y + 0.2, -0.6) };
+  }
+  debugLineup() {
+    this.phase = 'ended';
+    const y = 30;
+    const plat = new THREE.Mesh(new THREE.BoxGeometry(14, 0.2, 6), new THREE.MeshStandardMaterial({ color: 0xcfd2d6, roughness: 0.6 }));
+    plat.position.set(0, y - 0.1, 0);
+    this.scene.add(plat);
+    const fs = [this.player, ...this.fighters.filter((f) => !f.isPlayer)].slice(0, 5);
+    const ids = ['takeshi', 'kusa', 'chaos', 'yagyu', 'god'];
+    const picks = ids.map((id) => this.fighters.find((f) => f.char.id === id && !f.isPlayer) || this.makeFighter(CHARS.find((c) => c.id === id)!, id, false));
+    void fs;
+    picks.forEach((f, i) => {
+      f.pos.set((i - 2) * 1.5, y, 0);
+      f.vy = 0;
+      f.yaw = 0.25 * (2 - i) * 0.5;
+      f.rig.root.visible = true;
+      f.speed = 0;
+      f.alive = true;
+      if (i === 1) {
+        f.atkT = 0.4;
+        f.atkKind = 'swing';
+      }
+      if (i === 2) f.speed = 1;
+      if (i === 3) {
+        const d = ITEMS.find((it) => it.model === 'pan')!;
+        f.inv.push({ def: d, dur: 10 });
+        f.eq = 0;
+        this.refreshHeld(f);
+      }
+      if (i === 4) {
+        const d = ITEMS.find((it) => it.model === 'umbrella')!;
+        f.inv.push({ def: d, dur: 10 });
+        f.eq = 0;
+        this.refreshHeld(f);
+      }
+    });
+    this.world.pushOut = () => {};
+    this.world.groundAt = () => y;
+    this.debugCam = { pos: new THREE.Vector3(0, y + 1.5, 4.2), look: new THREE.Vector3(0, y + 0.95, 0) };
+  }
+  updateCamera(dt: number) {
+    const cam = this.camera;
+    if (this.debugCam) {
+      cam.position.copy(this.debugCam.pos);
+      cam.lookAt(this.debugCam.look);
+      return;
+    }
+    const p = this.player;
+    const w = this.world;
+    if (p.alive) {
+      const h = p.char.height;
+      this.camSmoothY += (p.pos.y - this.camSmoothY) * Math.min(1, dt * 10);
+      if (Math.abs(this.camSmoothY - p.pos.y) > 3) this.camSmoothY = p.pos.y;
+      const target = new THREE.Vector3(p.pos.x, this.camSmoothY + h * 0.88, p.pos.z);
+      // 右肩越し
+      const rx = -Math.cos(this.camYaw),
+        rz = Math.sin(this.camYaw);
+      target.x += rx * -0.5;
+      target.z += rz * -0.5;
+      const cp = Math.cos(this.camPitch);
+      const dir = new THREE.Vector3(-Math.sin(this.camYaw) * cp, Math.sin(this.camPitch), -Math.cos(this.camYaw) * cp);
+      let dist = this.camDist;
+      const hit = w.raycast(target, dir, dist + 0.4);
+      dist = Math.min(dist, Math.max(0.6, hit - 0.35));
+      cam.position.copy(target).addScaledVector(dir, dist);
+      const gy = w.terrain(cam.position.x, cam.position.z) + 0.3;
+      if (cam.position.y < gy) cam.position.y = gy;
+      if (this.shake > 0) cam.position.add(new THREE.Vector3((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake));
+      cam.lookAt(target.x + Math.sin(this.camYaw) * 6 * 0, target.y, target.z);
+      cam.lookAt(new THREE.Vector3(target.x, target.y - Math.sin(this.camPitch) * 0.2, target.z));
+    } else {
+      const g = this.ghost;
+      if (g.free) {
+        cam.position.copy(g.pos);
+        cam.rotation.order = 'YXZ';
+        cam.rotation.set(g.pitch, g.yaw + Math.PI, 0);
+        cam.rotation.y = g.yaw + Math.PI;
+        cam.rotation.x = g.pitch;
+      } else {
+        const t = this.spectateTarget();
+        const tp = t ? t.pos : p.pos;
+        const target = new THREE.Vector3(tp.x, tp.y + 1.4, tp.z);
+        const cp = Math.cos(-g.pitch);
+        const dir = new THREE.Vector3(-Math.sin(g.yaw) * cp, Math.sin(-g.pitch), -Math.cos(g.yaw) * cp);
+        let dist = 6;
+        const hit = w.raycast(target, dir, dist + 0.4);
+        dist = Math.min(dist, Math.max(0.8, hit - 0.35));
+        cam.position.copy(target).addScaledVector(dir, dist);
+        cam.lookAt(target);
+      }
+    }
+  }
+
+  // ====== 入力 ======
+  setTouchMove(x: number, z: number) {
+    this.touchMX = x;
+    this.touchMZ = z;
+  }
+
+  setTouchSprint(on: boolean) {
+    this.touchSprint = on;
+  }
+
+  touchJump() {
+    const p = this.player;
+    if (p?.alive && p.onGround) {
+      p.vy = 8.2;
+      p.onGround = false;
+    }
+  }
+
+  touchInteract() {
+    const p = this.player;
+    if (!p?.alive) return;
+    const it = this.nearestPickupItem(p);
+    if (it) this.pickup(p, it);
+  }
+
+  resetTouch() {
+    this.touchMX = 0;
+    this.touchMZ = 0;
+    this.touchSprint = false;
+    this.attackHeld = false;
+  }
+
+  onKey(e: KeyboardEvent, down: boolean) {
+    if (down) this.keys.add(e.code);
+    else this.keys.delete(e.code);
+    if (!down) return;
+    const p = this.player;
+    if (!p.alive) {
+      if (e.code === 'KeyE') this.ghost.target++;
+      if (e.code === 'KeyQ') this.ghost.target--;
+      if (e.code === 'KeyV') {
+        this.ghost.free = !this.ghost.free;
+        if (!this.ghost.free) this.ghost.yaw = this.camYaw;
+        else {
+          const t = this.spectateTarget();
+          if (t) this.ghost.pos.copy(t.pos).add(new THREE.Vector3(0, 4, 0));
+        }
+      }
+      return;
+    }
+    if (e.code === 'KeyE') {
+      const it = this.nearestPickupItem(p);
+      if (it) this.pickup(p, it);
+    }
+    if (e.code === 'KeyR') this.useSkill(p);
+    if (e.code === 'KeyF') this.startAttack(p, true);
+    if (e.code === 'KeyQ') this.equip(p, -1);
+    if (e.code === 'KeyG') this.dropItem(p, p.eq);
+    if (/^Digit[0-9]$/.test(e.code)) {
+      const n = e.code === 'Digit0' ? 9 : parseInt(e.code.slice(5)) - 1;
+      this.equip(p, p.eq === n ? -1 : n);
+    }
+  }
+  onMouse(e: MouseEvent, down: boolean) {
+    if (e.button === 0) this.attackHeld = down;
+    if (e.button === 2 && down && this.player.alive) this.startAttack(this.player, true);
+  }
+
+  // ====== HUD ======
+  emitHud() {
+    const p = this.player;
+    if (!p) {
+      this.onHud({ ...this.emptyHud(), loading: this.loading });
+      return;
+    }
+    const near = p.alive ? this.nearestPickupItem(p) : null;
+    const act = p.char.active;
+    let skillState = '準備OK',
+      skillFrac = 1;
+    if (p.char.id === 'takeshi' || p.char.id === 'god') {
+      skillState = p.toggle ? 'ON' : 'OFF';
+      skillFrac = p.toggle ? 1 : 0;
+    } else if (p.skillT > 0) {
+      skillState = `発動中 ${p.skillT.toFixed(0)}s`;
+      skillFrac = p.skillT / act.dur;
+    } else if (p.skillCd > 0) {
+      skillState = `CT ${p.skillCd.toFixed(0)}s`;
+      skillFrac = 1 - p.skillCd / act.cd;
+    }
+    const ranking = [...this.fighters]
+      .sort((a, b) => (a.alive === b.alive ? b.coins - a.coins : a.alive ? -1 : 1))
+      .map((f) => ({ name: f.name, coins: f.coins, alive: f.alive, me: f === p }));
+    const dots: HudState['dots'] = [];
+    const c = this.camFocus();
+    for (const o of this.fighters) if (o !== p && o.alive && Math.hypot(o.pos.x - c.x, o.pos.z - c.z) < 70) dots.push({ x: o.pos.x - c.x, z: o.pos.z - c.z, e: true, c: false });
+    for (const k of this.pickups) if (!k.taken && k.kind === 'coin' && Math.hypot(k.pos.x - c.x, k.pos.z - c.z) < 60) dots.push({ x: k.pos.x - c.x, z: k.pos.z - c.z, e: false, c: true });
+    const sp = this.held(p);
+    const spec = this.spectateTarget();
+    this.onHud({
+      phase: this.phase,
+      timeLeft: Math.max(0, this.tLeft),
+      hp: Math.max(0, p.hp),
+      maxHp: p.maxHp,
+      coins: p.coins,
+      slotMax: p.slotMax,
+      inv: p.inv.map((i) => ({ name: i.def.name, attr: i.def.attr, type: i.def.type, dur: i.dur, maxDur: i.def.maxDur, atk: i.def.atk, special: i.def.special.name, heal: i.def.heal || 0, model: i.def.model, color: i.def.color })),
+      eq: p.eq,
+      skillName: act.name,
+      skillState,
+      skillReady: (p.char.id === 'takeshi' || p.char.id === 'god') ? true : p.skillCd <= 0 && p.skillT <= 0 && this.phase === 'main',
+      skillFrac,
+      spFrac: sp ? 1 - p.spCd / 6 : 0,
+      toggle: p.toggle,
+      alive: p.alive,
+      aliveCount: this.fighters.filter((f) => f.alive).length,
+      total: this.fighters.length,
+      ranking,
+      feed: this.feed.filter((f) => this.clock - f.t < 12),
+      prompt: near ? `E：拾う  ${near.def!.name}（${near.def!.attr}／${near.def!.type}）` : '',
+      hurt: this.hurtFlash,
+      specName: sp ? sp.def.special.name : '',
+      spectating: this.ghost.free ? '自由カメラ' : spec ? spec.name : '',
+      freeCam: this.ghost.free,
+      px: c.x,
+      pz: c.z,
+      yaw: p.alive ? this.camYaw : this.ghost.yaw,
+      dots,
+      shop: HEALS.map((h) => ({ id: h.id, name: h.name, price: this.shopPrice(p, h), heal: h.heal || 0, desc: h.heal_desc || '', model: h.model, color: h.color })),
+      winner: this.winner,
+      place: this.place,
+      inWater: !!(this.world.water && this.world.water.test(p.pos.x, p.pos.z) && p.pos.y < this.world.water.y),
+      locked: this.locked,
+      loading: this.loading,
+    });
+  }
+  emptyHud(): HudState {
+    return { phase: 'prep', timeLeft: 0, hp: 100, maxHp: 100, coins: 0, slotMax: 10, inv: [], eq: -1, skillName: '', skillState: '', skillReady: false, skillFrac: 0, spFrac: 0, toggle: false, alive: true, aliveCount: 0, total: 0, ranking: [], feed: [], prompt: '', hurt: 0, specName: '', spectating: '', freeCam: false, px: 0, pz: 0, yaw: 0, dots: [], shop: [], winner: '', place: 0, inWater: false, locked: false, loading: '' };
+  }
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.renderer.dispose();
+  }
+}
