@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { flushProps } from './glbprops';
 import { Builder, World } from './builder';
 import { solid, tmat, signMat, glassMat, labelMat } from './textures';
 import { RNG, smooth } from './util';
@@ -821,5 +822,6 @@ export function buildCity(): World {
   }
   void plant;
   void konbini;
+  flushProps(w.group);
   return w;
 }

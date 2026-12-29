@@ -1,0 +1,74 @@
+{
+  "characters": {
+    "takeshi": {
+      "file": "characters/Smooth_Male_Casual.glb",
+      "colors": {
+        "Shirt": "#d8382c",
+        "Pants": "#2a3a5a",
+        "Hair": "#1c1410",
+        "Skin": "#e8b890",
+        "Socks": "#f2f2f0"
+      }
+    },
+    "kusa": {
+      "file": "characters/Smooth_Male_LongSleeve.glb",
+      "colors": {
+        "Shirt": "#58a83a",
+        "Pants": "#6a5a3a",
+        "Hair": "#3a8a2a",
+        "Skin": "#f0c8a0"
+      }
+    },
+    "chaos": {
+      "file": "characters/Smooth_Male_LongSleeve.glb",
+      "colors": {
+        "Shirt": "#2a1a3a",
+        "Pants": "#1a1a22",
+        "Hair": "#6a1a9a",
+        "Skin": "#d8c0e0"
+      },
+      "emissive": {
+        "Hair": "#5a0a80"
+      }
+    },
+    "yagyu": {
+      "file": "characters/Smooth_Male_Suit.glb",
+      "colors": {
+        "Shirt": "#1c1f27",
+        "Pants": "#22262e",
+        "Hair": "#2a2018",
+        "Skin": "#eac09a",
+        "TieTexture": "#7a1a2a",
+        "Details": "#f0f0ee"
+      }
+    },
+    "god": {
+      "file": "characters/Smooth_Male_Shirt.glb",
+      "colors": {
+        "Shirt": "#f4e9c8",
+        "Pants": "#d8a820",
+        "Hair": "#f0d060",
+        "Skin": "#f2d0a8",
+        "Shirt2": "#d8a820",
+        "Hair2": "#f0d060",
+        "Shoes": "#d8201c",
+        "Socks": "#f4e9c8"
+      },
+      "emissive": {
+        "Hair": "#806010"
+      }
+    }
+  },
+  "items": {},
+  "props": {
+    "tree": {
+      "files": [
+        "nature/CommonTree_1.glb",
+        "nature/CommonTree_2.glb",
+        "nature/CommonTree_3.glb"
+      ],
+      "height": 6.2,
+      "tintMaterial": "Leaves"
+    }
+  }
+}

@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { Builder } from './builder';
 import { solid, fabricMat, labelMat, tmat } from './textures';
 import type { ItemDef } from './data';
+import { MODELS2 } from './props2';
+import { getItemAsset } from './assets';
 
 type Fn = (b: Builder, c: number) => number; // 戻り値 = 握り位置(Y)
 const PI = Math.PI;
@@ -970,6 +972,8 @@ const MODELS: Record<string, Fn> = {
     return 0.1;
   },
 };
+// 新日用品40種のモデルを統合
+Object.assign(MODELS, MODELS2);
 // 欠けているモデルのフォールバック
 for (const k of ['pole']) if (!MODELS[k]) MODELS[k] = MODELS.broom;
 
@@ -980,8 +984,45 @@ export function itemTemplate(def: ItemDef): THREE.Group {
   if (g) return g;
   const b = new Builder(null);
   const fn = MODELS[def.model] || MODELS.cushion;
-  const grip = fn(b, def.color);
+  let grip = fn(b, def.color);
   g = b.build(true, false);
+  // manifest.json の items に GLB があれば差し替え（失敗時は手続き生成モデルのまま）
+  const glb = getItemAsset(def.model);
+  if (glb) {
+    try {
+      const proc = new THREE.Box3().setFromObject(g);
+      const src = glb.gltf.scene.clone(true);
+      const e = glb.entry;
+      if (e.rotation) src.rotation.set(e.rotation[0], e.rotation[1], e.rotation[2]);
+      const wrap = new THREE.Group();
+      wrap.add(src);
+      wrap.updateMatrixWorld(true);
+      const bb = new THREE.Box3().setFromObject(wrap);
+      const h = bb.max.y - bb.min.y || 1;
+      const target = e.height ?? (proc.max.y - proc.min.y || 0.3);
+      const k = target / h;
+      src.scale.multiplyScalar(k);
+      src.position.y -= bb.min.y * k;
+      src.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.castShadow = true;
+        if (e.tint) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const tinted = mats.map((mt) => {
+            const c = (mt as THREE.MeshStandardMaterial).clone();
+            if (c.color) c.color.multiply(new THREE.Color(def.color));
+            return c;
+          });
+          mesh.material = Array.isArray(mesh.material) ? tinted : tinted[0];
+        }
+      });
+      g = wrap;
+      grip = target * (e.grip ?? 0.25);
+    } catch (err) {
+      console.warn('item GLB failed', def.model, err);
+    }
+  }
   g.scale.setScalar(def.scale);
   const box = new THREE.Box3().setFromObject(g);
   g.userData = { grip: grip * def.scale, height: box.max.y - box.min.y, minY: box.min.y, maxY: box.max.y, minX: box.min.x, maxX: box.max.x, width: Math.max(box.max.x - box.min.x, box.max.z - box.min.z) };

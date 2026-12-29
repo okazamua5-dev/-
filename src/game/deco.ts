@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Builder } from './builder';
 import { solid, labelMat, signMat } from './textures';
 import { RNG } from './util';
+import { queueProp } from './glbprops';
 
 const PI = Math.PI;
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -45,6 +46,12 @@ export function plant(b: Builder, x: number, y: number, z: number, s = 1) {
 }
 
 export function tree(b: Builder, x: number, y: number, z: number, s: number, kind: number, rng: RNG) {
+  // GLBの木があればそれを使う（当たり判定だけ手続き側で追加）
+  const TINT = [null, 0xf6b4cc, 0xf0c838, 0x5a9a50];
+  if (queueProp('tree', x, y, z, s, TINT[kind % 4], rng.range(0, 1000))) {
+    b.col(x, y + 2, z, 0.5 * s, 4, 0.5 * s);
+    return;
+  }
   const bark = solid(0x5a4030, 1);
   const trunk = LG([[0, 0], [0.22, 0], [0.18, 0.5], [0.13, 2], [0.1, 3.4], [0, 3.5]], 10);
   b.geo(trunk, bark, x, y, z, 0, 0, 0, s);

@@ -7,6 +7,7 @@ import { itemTemplate } from './props';
 import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, ItemDef, CharDef } from './data';
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
+import { loadAssets } from './assets';
 
 export interface ItemInst {
   def: ItemDef;
@@ -212,6 +213,12 @@ export class Game {
   /** 非同期でワールドを生成 */
   async init() {
     const tick = () => new Promise((r) => setTimeout(r, 30));
+    this.loading = '3Dモデルを読み込み中…';
+    this.emitHud();
+    await loadAssets((d, t) => {
+      this.loading = `3Dモデルを読み込み中… ${d}/${t}`;
+      this.emitHud();
+    });
     this.loading = 'ホームセンターを生成中…';
     this.emitHud();
     await tick();

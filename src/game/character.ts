@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { Builder } from './builder';
 import { solid, fabricMat } from './textures';
 import type { CharDef } from './data';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { getCharacterAsset, type ClipKey, type CharacterEntry } from './assets';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 const PI = Math.PI;
 const LG = (pts: number[][], seg = 20) =>
@@ -76,9 +79,229 @@ export interface Rig {
   aura?: THREE.Mesh;
   halo?: THREE.Object3D;
   glow?: THREE.PointLight;
+  /** GLBモデル使用時 */
+  glb?: {
+    mixer: THREE.AnimationMixer;
+    actions: Partial<Record<ClipKey, THREE.AnimationAction>>;
+    weights: Record<ClipKey, number>;
+    lastT: number;
+  };
+}
+
+const CLIP_KEYS: ClipKey[] = ['idle', 'walk', 'run', 'jump', 'punch', 'slash', 'death', 'cheer'];
+const DEFAULT_CLIPS: Record<ClipKey, string[]> = {
+  idle: ['Idle', 'Man_Idle', 'Female_Idle'],
+  walk: ['Walk', 'Man_Walk', 'Female_Walk'],
+  run: ['Run', 'Man_Run', 'Female_Run'],
+  jump: ['Jump', 'Man_Jump', 'Female_Jump'],
+  punch: ['Punch', 'Man_Punch', 'Female_Punch'],
+  slash: ['SwordSlash', 'Man_SwordSlash', 'Female_SwordSlash', 'Sword_Slash'],
+  death: ['Death', 'Man_Death', 'Female_Death'],
+  cheer: ['Clapping', 'Man_Clapping', 'Female_Clapping'],
+};
+
+const glbMatCache = new Map<string, Map<string, THREE.Material>>();
+function glbMaterial(def: CharDef, entry: CharacterEntry, src: THREE.Material): THREE.Material {
+  let byName = glbMatCache.get(def.id);
+  if (!byName) glbMatCache.set(def.id, (byName = new Map()));
+  const hit = byName.get(src.uuid);
+  if (hit) return hit;
+  const m = (src as THREE.MeshStandardMaterial).clone();
+  const name = src.name || '';
+  const col = entry.colors?.[name];
+  if (col) m.color.set(col);
+  const em = entry.emissive?.[name];
+  if (em) {
+    m.emissive = new THREE.Color(em);
+    m.emissiveIntensity = 0.8;
+  }
+  m.metalness = /gold|metal|details/i.test(name) && col ? m.metalness : 0;
+  m.roughness = /skin/i.test(name) ? 0.55 : /eye/i.test(name) ? 0.2 : 0.82;
+  byName.set(src.uuid, m);
+  return m;
+}
+
+/** three.js はノード名の「.」等を取り除くので、比較用に正規化する */
+const normBone = (n: string) => n.replace(/[^a-z0-9]/gi, '').toLowerCase();
+
+/** 読み込んだGLBからキャラクターを作る（スキンメッシュ＋アニメーション） */
+function makeGlbRig(def: CharDef, entry: CharacterEntry, gltf: GLTF): Rig {
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+  const model = cloneSkinned(gltf.scene) as THREE.Group;
+  // 身長に合わせてスケール
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const h = Math.max(0.1, box.max.y - box.min.y);
+  const sc = def.height / h;
+  model.scale.multiplyScalar(sc);
+  model.position.y -= box.min.y * sc;
+  body.add(model);
+  const bones: Record<string, THREE.Object3D> = {};
+  model.traverse((o) => {
+    if ((o as THREE.Bone).isBone) bones[normBone(o.name)] = o;
+    const mesh = o as THREE.SkinnedMesh;
+    if (mesh.isMesh) {
+      mesh.castShadow = true;
+      mesh.receiveShadow = false;
+      mesh.frustumCulled = false;
+      mesh.material = Array.isArray(mesh.material) ? mesh.material.map((mm) => glbMaterial(def, entry, mm)) : glbMaterial(def, entry, mesh.material);
+    }
+  });
+  root.updateMatrixWorld(true);
+  // ボーンのワールドスケールを打ち消して、取り付け物を実寸で扱えるようにする
+  const attach = (boneName: string | undefined, fallbacks: string[]) => {
+    const bone = (boneName && bones[normBone(boneName)]) || fallbacks.map((n) => bones[normBone(n)]).find(Boolean) || body;
+    const g = new THREE.Group();
+    const ws = new THREE.Vector3();
+    bone.getWorldScale(ws);
+    g.scale.setScalar(1 / (ws.x || 1));
+    bone.add(g);
+    return g;
+  };
+  const hold = attach(entry.hold?.bone, ['Palm.R', 'MiddleHand.R', 'hand_r', 'RightHand', 'mixamorigRightHand']);
+  const hp = entry.hold?.position ?? [0, 0.06, 0.02];
+  const hr = entry.hold?.rotation ?? [PI / 2, 0, 0];
+  const holdInner = new THREE.Group();
+  holdInner.position.set(hp[0], hp[1], hp[2]);
+  holdInner.rotation.set(hr[0], hr[1], hr[2]);
+  hold.add(holdInner);
+  const headG = attach(entry.headBone, ['Head', 'head', 'mixamorigHead']);
+  const b: Record<string, THREE.Group> = { body, head: headG };
+
+  const mixer = new THREE.AnimationMixer(model);
+  const actions: Partial<Record<ClipKey, THREE.AnimationAction>> = {};
+  for (const k of CLIP_KEYS) {
+    const names = entry.clips?.[k] ? [entry.clips[k]!] : DEFAULT_CLIPS[k];
+    const clip = gltf.animations.find((a) => names.includes(a.name)) || gltf.animations.find((a) => names.some((n) => a.name.toLowerCase().includes(n.toLowerCase())));
+    if (!clip) continue;
+    const a = mixer.clipAction(clip);
+    a.enabled = true;
+    a.setEffectiveWeight(0);
+    if (k === 'death' || k === 'jump' || k === 'punch' || k === 'slash' || k === 'cheer') {
+      a.setLoop(THREE.LoopOnce, 1);
+      a.clampWhenFinished = true;
+    }
+    a.play();
+    actions[k] = a;
+  }
+  const weights = Object.fromEntries(CLIP_KEYS.map((k) => [k, k === 'idle' ? 1 : 0])) as Record<ClipKey, number>;
+  actions.idle?.setEffectiveWeight(1);
+  // 走りと歩きはランダムな位相から（群衆がシンクロしないように）
+  for (const k of ['idle', 'walk', 'run'] as ClipKey[]) {
+    const a = actions[k];
+    if (a) a.time = Math.random() * a.getClip().duration;
+  }
+
+  const rig: Rig = { root, body, b, hold: holdInner, held: null, def, height: def.height, glb: { mixer, actions, weights, lastT: -1 } };
+  addSpecialFx(rig, def, headG, body);
+  return rig;
+}
+
+/** 神の輪っか・オーラ、カオスのオーラ */
+function addSpecialFx(rig: Rig, def: CharDef, headG: THREE.Object3D, body: THREE.Object3D) {
+  if (def.id === 'god') {
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.012, 8, 36), new THREE.MeshBasicMaterial({ color: 0xfff0a0 }));
+    halo.position.set(0, rig.glb ? 0.33 : 0.32, -0.02);
+    halo.rotation.x = PI / 2 - 0.2;
+    headG.add(halo);
+    rig.halo = halo;
+    const aura = new THREE.Mesh(new THREE.SphereGeometry(1.1, 18, 14), new THREE.MeshBasicMaterial({ color: 0xffd860, transparent: true, opacity: 0.1, depthWrite: false, blending: THREE.AdditiveBlending }));
+    aura.scale.set(0.75, 1.1, 0.75);
+    aura.position.y = 0.95;
+    body.add(aura);
+    rig.aura = aura;
+  }
+  if (def.id === 'chaos') {
+    const aura = new THREE.Mesh(new THREE.SphereGeometry(1.0, 16, 12), new THREE.MeshBasicMaterial({ color: 0xc020f0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    aura.scale.set(1.8, 1.2, 1.8);
+    aura.position.y = 0.9;
+    body.add(aura);
+    rig.aura = aura;
+  }
+}
+
+/** GLBキャラのアニメーション制御（ゲームの状態 → クリップの重みと再生位置） */
+function poseGlb(rig: Rig, p: PoseState) {
+  const g = rig.glb!;
+  const dt = g.lastT < 0 ? 0 : Math.min(0.1, Math.max(0, p.t - g.lastT));
+  g.lastT = p.t;
+  const A = g.actions;
+  const target = Object.fromEntries(CLIP_KEYS.map((k) => [k, 0])) as Record<ClipKey, number>;
+  let manual: ClipKey | null = null;
+  let manualT = 0;
+  let rate = 10;
+  if (p.dead > 0 && A.death) {
+    manual = 'death';
+    manualT = Math.min(1, p.dead * 0.9);
+    rate = 25;
+  } else if (p.atk > 0 && (A.punch || A.slash)) {
+    manual = p.atkKind === 'punch' && A.punch ? 'punch' : A.slash ? 'slash' : 'punch';
+    manualT = Math.min(0.999, p.atk);
+    rate = 30;
+  } else if (p.air !== 0 && A.jump) {
+    manual = 'jump';
+    manualT = p.air > 0 ? 0.32 : 0.5;
+    rate = 14;
+  } else if (p.skill > 0 && A.cheer) {
+    manual = 'cheer';
+    manualT = Math.min(0.999, p.skill);
+  }
+  if (manual) target[manual] = 1;
+  else {
+    const s = p.speed;
+    const move = Math.min(1, s / 0.3);
+    const runK = Math.min(1, Math.max(0, (s - 0.42) / 0.2));
+    target.idle = 1 - move;
+    target.walk = move * (1 - runK);
+    target.run = move * runK;
+    if (A.walk) A.walk.timeScale = 0.7 + s * 0.9;
+    if (A.run) A.run.timeScale = 0.7 + s * 0.45;
+  }
+  if (!A.walk) target.run += target.walk;
+  const k = Math.min(1, dt * rate);
+  for (const key of CLIP_KEYS) {
+    const a = A[key];
+    if (!a) continue;
+    g.weights[key] += (target[key] - g.weights[key]) * (dt === 0 ? 1 : k);
+    a.setEffectiveWeight(g.weights[key]);
+    if (key === manual) {
+      a.paused = false;
+      a.timeScale = 0;
+      a.time = manualT * a.getClip().duration;
+    } else if (key === 'death' || key === 'jump' || key === 'punch' || key === 'slash' || key === 'cheer') {
+      a.timeScale = 0;
+    }
+  }
+  g.mixer.update(dt);
+  // 回転攻撃・被弾のリアクション
+  rig.body.rotation.set(0, 0, 0);
+  rig.body.position.set(0, 0, 0);
+  if (p.atk > 0 && p.atkKind === 'spin') rig.body.rotation.y = Math.min(1, p.atk) * PI * 4;
+  if (p.atk > 0 && p.atkKind === 'special') rig.body.position.y = Math.sin(Math.min(1, p.atk / 0.6) * PI) * 0.25;
+  if (p.hit > 0 && p.dead <= 0) {
+    rig.body.rotation.x = -0.22 * p.hit;
+    rig.body.position.z = -0.06 * p.hit;
+  }
+  rig.root.rotation.x = 0;
+  if (rig.aura) {
+    const m = rig.aura.material as THREE.MeshBasicMaterial;
+    if (rig.def.id === 'god') m.opacity = 0.045 + 0.02 * Math.sin(p.t * 4);
+    else m.opacity = p.skill > 0 || (rig.aura.userData.on as boolean) ? 0.22 + 0.1 * Math.sin(p.t * 9) : 0;
+  }
+  if (rig.halo) rig.halo.rotation.z = p.t * 1.5;
 }
 
 export function makeRig(def: CharDef): Rig {
+  const asset = getCharacterAsset(def.id);
+  if (asset) {
+    try {
+      return makeGlbRig(def, asset.entry, asset.gltf);
+    } catch (e) {
+      console.warn('[character] GLBキャラの生成に失敗。手続き生成モデルを使います', e);
+    }
+  }
   const sc = def.height / 1.75;
   const root = new THREE.Group();
   const body = new THREE.Group();
@@ -479,6 +702,7 @@ const ease = (x: number) => x * x * (3 - 2 * x);
 const L = (a: number, b: number, t: number) => a + (b - a) * t;
 
 export function pose(rig: Rig, p: PoseState) {
+  if (rig.glb) return poseGlb(rig, p);
   const b = rig.b;
   const ph = p.phase;
   const sp = p.speed;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { flushProps } from './glbprops';
 import { Builder, World } from './builder';
 import { solid, tmat, signMat, glassMat } from './textures';
 import { RNG } from './util';
@@ -333,5 +334,6 @@ export function buildHomeCenter(rng: RNG): World {
   gg.traverse((o) => ((o as THREE.Mesh).isMesh ? ((o as THREE.Mesh).renderOrder = 2) : null));
   w.group.add(gg);
   w.terrain = () => 0;
+  flushProps(w.group);
   return w;
 }
