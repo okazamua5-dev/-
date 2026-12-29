@@ -264,3 +264,6 @@ export const CHARS: CharDef[] = [
 ];
 
 export const MATCH = { prep: 180, main: 600, maxHp: 100 };
+export const MIN_PLAYERS = 2;
+export const MAX_PLAYERS = 50;
+export const DEFAULT_PLAYERS = 8;

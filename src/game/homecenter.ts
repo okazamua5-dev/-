@@ -324,7 +324,8 @@ export function buildHomeCenter(rng: RNG): World {
     crate(b, x + 1.2, 0, z, 0.7, 0.5, 0.5, rng.pick(COLS));
   }
 
-  for (let i = 0; i < 8; i++) w.starts.push({ x: -7 + i * 2, y: 0, z: 27.6 });
+  // 入口〜レジ前のスペースに最大50人分のスタート地点（10列×5行）
+  for (const z of [27.6, 26.5, 28.7, 25.4, 24.3]) for (let i = 0; i < 10; i++) w.starts.push({ x: -9 + i * 2, y: 0, z });
   w.group.add(b.build(true, true));
   const rg = roofB.build(false, true);
   w.group.add(rg);

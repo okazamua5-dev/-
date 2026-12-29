@@ -4,7 +4,7 @@ import { buildHomeCenter } from './homecenter';
 import { buildCity } from './city';
 import { makeRig, setHeld, pose, Rig, PoseState } from './character';
 import { itemTemplate } from './props';
-import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, ItemDef, CharDef } from './data';
+import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, ItemDef, CharDef } from './data';
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
 
@@ -153,6 +153,7 @@ export class Game {
   onHud: (h: HudState) => void;
   disposed = false;
   attackHeld = false;
+  mouseAttack = false;
   loading = '';
   audio: AudioContext | null = null;
   fighterId = 0;
@@ -161,8 +162,10 @@ export class Game {
     public canvas: HTMLCanvasElement,
     public charId: string,
     onHud: (h: HudState) => void,
+    public totalPlayers = 8,
   ) {
     this.onHud = onHud;
+    this.totalPlayers = Math.max(2, Math.min(MAX_PLAYERS, Math.round(totalPlayers) || 8));
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = true;
@@ -215,7 +218,7 @@ export class Game {
     const pc = CHARS.find((c) => c.id === this.charId) || CHARS[0];
     this.player = this.makeFighter(pc, 'あなた', true);
     const others = CHARS.slice();
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < this.totalPlayers - 1; i++) {
       const c = others[(i + 1 + this.rng.int(0, 2)) % others.length];
       this.makeFighter(c, `CPU${i + 1}・${c.short}`, false);
     }
@@ -224,7 +227,8 @@ export class Game {
     this.setupWorldLighting();
     this.fighters.forEach((f, i) => {
       const s = this.hc.starts[i % this.hc.starts.length];
-      f.pos.set(s.x, s.y, s.z);
+      const lap = Math.floor(i / this.hc.starts.length);
+      f.pos.set(s.x + (lap % 2) * 1.0, s.y, s.z - lap * 1.3);
       f.yaw = Math.PI;
     });
     this.camYaw = Math.PI;
@@ -354,7 +358,7 @@ export class Game {
       this.pickups.push({ kind: 'item', def, dur: def.maxDur, value: 0, pos: new THREE.Vector3(s.x, s.y, s.z), obj: null, taken: false, shelf: s.kind === 'shelf', yaw: rng.range(0, 6.28), born: 0, lift: 0 });
     }
     if (kind === 'city') {
-      const coins = rng.shuffle(w.coinSpots.slice()).slice(0, 360);
+      const coins = rng.shuffle(w.coinSpots.slice()).slice(0, 360 + Math.max(0, this.fighters.length - 8) * 8);
       for (const c of coins) {
         const v = rng.pick([1, 1, 1, 1, 1, 2, 2, 3, 5]);
         this.pickups.push({ kind: 'coin', value: v, pos: new THREE.Vector3(c.x, c.y + 0.5, c.z), obj: null, taken: false, shelf: false, yaw: 0, born: 0, lift: 0 });
@@ -856,7 +860,10 @@ export class Game {
     const starts = this.rng.shuffle(this.city.starts.slice());
     this.fighters.forEach((f, i) => {
       const s = starts[i % starts.length];
-      f.pos.set(s.x, 0.2, s.z);
+      // スタート地点より人数が多い場合は道路沿いにずらす
+      const lap = Math.floor(i / starts.length);
+      const off = lap === 0 ? 0 : (lap % 2 ? 1 : -1) * Math.ceil(lap / 2) * 7;
+      f.pos.set(s.x + off, 0.2, s.z);
       f.vy = 0;
       f.hp = f.maxHp;
       f.eq = -1;
@@ -923,6 +930,19 @@ export class Game {
 
   playerInput(dt: number) {
     const p = this.player;
+    // キーボードだけで視点操作（矢印キー）
+    let lx = 0,
+      ly = 0;
+    if (this.keys.has('ArrowLeft')) lx -= 1;
+    if (this.keys.has('ArrowRight')) lx += 1;
+    if (this.keys.has('ArrowUp')) ly -= 1;
+    if (this.keys.has('ArrowDown')) ly += 1;
+    if (lx || ly) {
+      const fast = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1.4 : 1;
+      this.mouseDX += lx * 900 * fast * dt;
+      this.mouseDY += ly * 560 * fast * dt;
+    }
+    const atkHeld = this.attackHeld || this.mouseAttack || this.keys.has('KeyJ') || this.keys.has('Enter') || this.keys.has('NumpadEnter');
     if (!p.alive) {
       // 幽霊カメラ操作（キーボードとタッチ操作の両方に対応）
       const g = this.ghost;
@@ -956,7 +976,7 @@ export class Game {
     this.camYaw -= this.mouseDX * 0.0025;
     this.camPitch = clamp(this.camPitch + this.mouseDY * 0.0022, -0.6, 1.2);
     this.mouseDX = this.mouseDY = 0;
-    if (this.attackHeld) this.startAttack(p, false);
+    if (atkHeld) this.startAttack(p, false);
     let mx = this.touchMX,
       mz = this.touchMZ;
     if (this.keys.has('KeyW')) mz += 1;
@@ -1092,6 +1112,12 @@ export class Game {
     pose(f.rig, st);
     f.rig.root.position.copy(f.pos);
     f.rig.root.rotation.y = f.yaw;
+    if (!this.debugCam && !f.isPlayer) {
+      const c = this.camera.position;
+      const dx = f.pos.x - c.x,
+        dz = f.pos.z - c.z;
+      f.rig.root.visible = dx * dx + dz * dz < 160 * 160;
+    }
     if (f.nameplate) {
       f.nameplate.visible = f.alive && this.world.group.visible;
       this.updatePlate(f);
@@ -1513,6 +1539,7 @@ export class Game {
     this.touchMZ = 0;
     this.touchSprint = false;
     this.attackHeld = false;
+    this.mouseAttack = false;
   }
 
   onKey(e: KeyboardEvent, down: boolean) {
@@ -1538,7 +1565,7 @@ export class Game {
       if (it) this.pickup(p, it);
     }
     if (e.code === 'KeyR') this.useSkill(p);
-    if (e.code === 'KeyF') this.startAttack(p, true);
+    if (e.code === 'KeyF' || e.code === 'KeyK') this.startAttack(p, true);
     if (e.code === 'KeyQ') this.equip(p, -1);
     if (e.code === 'KeyG') this.dropItem(p, p.eq);
     if (/^Digit[0-9]$/.test(e.code)) {
@@ -1547,7 +1574,7 @@ export class Game {
     }
   }
   onMouse(e: MouseEvent, down: boolean) {
-    if (e.button === 0) this.attackHeld = down;
+    if (e.button === 0) this.mouseAttack = down;
     if (e.button === 2 && down && this.player.alive) this.startAttack(this.player, true);
   }
 

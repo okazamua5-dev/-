@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Game, HudState } from './game/engine';
-import { CHARS, ITEMS, WEAPONS, HEALS, MATCH } from './game/data';
+import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS } from './game/data';
 import MobileControls from './MobileControls';
 
 const EMOJI: Record<string, string> = {
@@ -92,6 +92,11 @@ export default function App() {
   const [store, setStore] = useState(false);
   const [msg, setMsg] = useState('');
   const [showCat, setShowCat] = useState(false);
+  const [players, setPlayers] = useState(() => {
+    const v = Number(localStorage.getItem('tissue.players'));
+    return v >= MIN_PLAYERS && v <= MAX_PLAYERS ? v : DEFAULT_PLAYERS;
+  });
+  const [kbMode, setKbMode] = useState(false);
   const [mobile, setMobile] = useState(() => window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768);
   const shopRef = useRef(false);
   const storeRef = useRef(false);
@@ -103,13 +108,23 @@ export default function App() {
     setScreen('play');
     setTimeout(async () => {
       const cv = canvasRef.current!;
-      const g = new Game(cv, sel, (h) => setHud(h));
+      const g = new Game(cv, sel, (h) => setHud(h), players);
       gameRef.current = g;
       (window as unknown as { __game?: Game }).__game = g;
       (g as unknown as { __defs: unknown }).__defs = { ITEMS, WEAPONS, HEALS };
       await g.init();
     }, 50);
-  }, [sel]);
+  }, [sel, players]);
+
+  const changePlayers = (n: number) => {
+    const v = Math.max(MIN_PLAYERS, Math.min(MAX_PLAYERS, Math.round(n)));
+    setPlayers(v);
+    try {
+      localStorage.setItem('tissue.players', String(v));
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     if (screen !== 'play') return;
@@ -117,8 +132,9 @@ export default function App() {
     const kd = (e: KeyboardEvent) => {
       const game = g();
       if (!game || !game.player) return;
-      if (['Tab', 'Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
+      if (['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(e.code)) e.preventDefault();
       if (e.repeat) return;
+      setKbMode(true);
       if (e.code === 'KeyB' && game.player.alive) {
         setShop((s) => {
           if (!s) document.exitPointerLock?.();
@@ -155,6 +171,14 @@ export default function App() {
       if (game) game.locked = document.pointerLockElement === canvasRef.current;
     };
     const rs = () => g()?.resize();
+    const blur = () => {
+      const game = g();
+      if (game) {
+        game.keys.clear();
+        game.mouseAttack = false;
+      }
+    };
+    window.addEventListener('blur', blur);
     window.addEventListener('keydown', kd);
     window.addEventListener('keyup', ku);
     window.addEventListener('mousemove', mm);
@@ -171,6 +195,7 @@ export default function App() {
       window.removeEventListener('mouseup', mu);
       window.removeEventListener('contextmenu', cm);
       window.removeEventListener('resize', rs);
+      window.removeEventListener('blur', blur);
       document.removeEventListener('pointerlockchange', pl);
     };
   }, [screen]);
@@ -269,8 +294,9 @@ export default function App() {
                 <div className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-2">
                   <div>WASD：移動 ／ Shift：ダッシュ</div>
                   <div>Space：ジャンプ</div>
-                  <div>マウス：視点 ／ 左クリック：攻撃</div>
-                  <div>右クリック / F：必殺技</div>
+                  <div>マウス or 矢印キー：視点</div>
+                  <div>左クリック or J / Enter：攻撃</div>
+                  <div>右クリック / F / K：必殺技</div>
                   <div>E：拾う ／ 1〜0：装備・回復を使う</div>
                   <div>R：キャラスキル ／ Q：素手 ／ G：捨てる</div>
                   <div>B：ショップ（回復のみ）</div>
@@ -293,11 +319,36 @@ export default function App() {
               </div>
             </div>
           )}
+          <div className="mx-auto mt-5 max-w-xl rounded-xl bg-white/5 p-3 sm:p-4">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-bold text-amber-300">参加人数</span>
+              <span className="text-lg font-black">
+                {players}人 <span className="text-xs font-normal text-slate-400">（あなた＋CPU {players - 1}人）</span>
+              </span>
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              <button className="h-8 w-8 rounded-full bg-white/10 font-black hover:bg-white/20" onClick={() => changePlayers(players - 1)} aria-label="人数を減らす">
+                −
+              </button>
+              <input type="range" min={MIN_PLAYERS} max={MAX_PLAYERS} value={players} onChange={(e) => changePlayers(Number(e.target.value))} className="flex-1 accent-amber-400" aria-label="参加人数" />
+              <button className="h-8 w-8 rounded-full bg-white/10 font-black hover:bg-white/20" onClick={() => changePlayers(players + 1)} aria-label="人数を増やす">
+                ＋
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap justify-center gap-1.5">
+              {[8, 16, 24, 32, 50].map((n) => (
+                <button key={n} onClick={() => changePlayers(n)} className={`rounded-full px-3 py-0.5 text-xs ${players === n ? 'bg-amber-400 font-bold text-slate-900' : 'bg-white/10 hover:bg-white/20'}`}>
+                  {n}人
+                </button>
+              ))}
+            </div>
+            {players > 24 && <div className="mt-2 text-center text-[11px] text-slate-400">※人数が多いと端末によっては動作が重くなります</div>}
+          </div>
           <div className="mt-5 text-center">
             <button onClick={start} className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-10 py-3 text-lg font-black text-slate-900 shadow-xl shadow-orange-500/40 transition hover:scale-105 sm:px-14 sm:text-xl">
               ゲーム開始
             </button>
-            <div className="mt-2 text-xs text-slate-400">プレイヤー＋CPU 7人 ／ 安置収縮なし・全域が戦場</div>
+            <div className="mt-2 text-xs text-slate-400">プレイヤー＋CPU {players - 1}人 ／ 安置収縮なし・全域が戦場</div>
           </div>
         </div>
       </div>
@@ -370,14 +421,18 @@ export default function App() {
             <Minimap h={h} />
             <div className="hidden w-full rounded-lg bg-black/55 p-2 text-xs backdrop-blur sm:block">
               <div className="mb-1 font-bold text-amber-300">Tコインランキング</div>
-              {h.ranking.map((r, i) => (
-                <div key={i} className={`flex justify-between ${r.me ? 'font-bold text-amber-200' : ''} ${r.alive ? '' : 'text-slate-500 line-through'}`}>
-                  <span>
-                    {i + 1}. {r.name.slice(0, 12)}
-                  </span>
-                  <span>🪙{r.coins}</span>
-                </div>
-              ))}
+              <div className="mb-1 text-[10px] text-slate-400">生存 {h.aliveCount}/{h.total}人</div>
+              {h.ranking
+                .map((r, i) => ({ r, i }))
+                .filter(({ r, i }) => i < 8 || r.me)
+                .map(({ r, i }) => (
+                  <div key={i} className={`flex justify-between ${r.me ? 'font-bold text-amber-200' : ''} ${r.alive ? '' : 'text-slate-500 line-through'}`}>
+                    <span>
+                      {i + 1}. {r.name.slice(0, 12)}
+                    </span>
+                    <span>🪙{r.coins}</span>
+                  </div>
+                ))}
             </div>
           </div>
           {/* ログ */}
@@ -425,20 +480,22 @@ export default function App() {
             <div>空き枠 {h.slotMax - h.inv.length}/{h.slotMax}</div>
             <div>B ショップ ／ Tab ストレージ</div>
             <div>E 拾う ／ G 捨てる ／ Q 素手</div>
+            <div>矢印 視点 ／ J 攻撃 ／ K 必殺</div>
           </div>
           {/* 幽霊 */}
           {!h.alive && h.phase !== 'ended' && (
             <div className="pointer-events-none absolute bottom-40 left-1/2 max-w-[90vw] -translate-x-1/2 rounded-xl bg-indigo-950/80 px-3 py-2 text-center sm:bottom-24 sm:px-5">
               <div className="text-base font-bold text-indigo-200 sm:text-lg">👻 幽霊モード（観戦中）：{h.spectating}</div>
-              <div className="text-xs text-slate-300">{mobile ? '画面ドラッグで視点操作 ／ 右のボタンで観戦切替・自由カメラ' : 'Q/E：観戦相手の切替 ／ V：自由カメラ（WASD・Space上昇・Ctrl下降）／ マウスで視点'}</div>
+              <div className="text-xs text-slate-300">{mobile ? '画面ドラッグで視点操作 ／ 右のボタンで観戦切替・自由カメラ' : 'Q/E：観戦相手の切替 ／ V：自由カメラ（WASD・Space上昇・Ctrl下降）／ マウス or 矢印キーで視点'}</div>
             </div>
           )}
           {/* ポインタ未ロック */}
-          {!mobile && !h.locked && !shop && !store && h.phase !== 'ended' && (
+          {!mobile && !h.locked && !kbMode && !shop && !store && h.phase !== 'ended' && (
             <div className="absolute inset-0 flex cursor-pointer items-center justify-center bg-black/35" onClick={lock}>
               <div className="rounded-2xl bg-black/70 px-8 py-4 text-center">
-                <div className="text-2xl font-black text-amber-300">クリックして操作開始</div>
-                <div className="text-sm text-slate-300">WASD移動 ／ マウス視点 ／ 左クリック攻撃</div>
+                <div className="text-2xl font-black text-amber-300">クリック または キーを押して開始</div>
+                <div className="text-sm text-slate-300">WASD移動 ／ マウス or 矢印キーで視点 ／ 左クリック or J・Enterで攻撃</div>
+                <div className="mt-1 text-xs text-slate-400">マウスなしでもキーボードだけで遊べます</div>
               </div>
             </div>
           )}
