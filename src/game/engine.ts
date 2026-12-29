@@ -67,6 +67,7 @@ export interface Fighter {
   nameplate: THREE.Sprite | null;
   plateKey: string;
   contactCd: Map<number, number>;
+  guardT: number;
   // AI
   ai: { tx: number; tz: number; wait: number; stuckT: number; lastX: number; lastZ: number; sidestep: number; sideDir: number; mode: string; wantItems: number; jumpT: number; thinkT: number; target: Fighter | null; atkCd: number };
 }
@@ -108,6 +109,14 @@ export interface HudState {
   loading: string;
 }
 
+// ===== CPUの強さ調整 =====
+const CPU_DMG_TO_PLAYER = 0.55; // CPU→プレイヤーへのダメージ倍率
+const PLAYER_IFRAME = 0.55; // プレイヤーが被弾した後の無敵時間(秒)
+const CPU_ATK_CD = [1.1, 0.9]; // CPU攻撃間隔 = 1.1〜2.0秒
+const CPU_REACT = [0.55, 0.5]; // 接近してから最初の攻撃までの反応時間 = 0.55〜1.05秒
+const CPU_SPECIAL_RATE = 0.12; // CPUが必殺技を使う確率
+const CPU_CHASE_SPEED = 5.0; // CPUの追跡速度(プレイヤー歩き5.4/ダッシュ8.2)
+const MAX_CPU_ON_PLAYER = 2; // 同時にプレイヤーを狙うCPUの上限
 const R = 0.34;
 const HGT = 1.75;
 const STEP = 0.5;
@@ -305,6 +314,7 @@ export class Game {
       nameplate: null,
       plateKey: '',
       contactCd: new Map(),
+      guardT: 0,
       ai: { tx: 0, tz: 0, wait: 0, stuckT: 0, lastX: 0, lastZ: 0, sidestep: 0, sideDir: 1, mode: 'wander', wantItems: this.rng.int(3, def.slots - 3), jumpT: 0, thinkT: 0, target: null, atkCd: 0 },
     };
     if (!isPlayer) {
@@ -609,7 +619,7 @@ export class Game {
       if (f.isPlayer) this.addFeed('神パンチの反動！ 50ダメージ！', 'bad');
     }
     // 自動エイム
-    const tgt = this.nearestEnemy(f, 5, f.isPlayer ? 1.1 : 3.2, f.isPlayer ? this.camYaw : f.yaw);
+    const tgt = this.nearestEnemy(f, 5, f.isPlayer ? 1.1 : 0.9, f.isPlayer ? this.camYaw : f.yaw);
     if (tgt) f.yaw = Math.atan2(tgt.pos.x - f.pos.x, tgt.pos.z - f.pos.z);
     else if (f.isPlayer) f.yaw = this.camYaw;
   }
@@ -685,6 +695,17 @@ export class Game {
 
   hurt(t: Fighter, dmg: number, src: Fighter | null, o: { direct?: boolean; knock?: number; dir?: number[] } = {}) {
     if (!t.alive || this.phase !== 'main') return;
+    if (o.direct && src && !src.isPlayer && t.isPlayer) {
+      // CPUからの連続攻撃でハメられないよう、被弾後は短い無敵＋ダメージ軽減
+      if (t.guardT > 0) return;
+      dmg *= CPU_DMG_TO_PLAYER;
+      t.guardT = PLAYER_IFRAME;
+    }
+    if (o.direct && src && src.isPlayer && !t.isPlayer) {
+      // プレイヤーの攻撃でCPUがひるむ（通常攻撃をキャンセル）
+      if (t.atkT > 0 && !t.atkSpecial) t.atkT = 0;
+      t.ai.atkCd = Math.max(t.ai.atkCd, 0.6);
+    }
     t.hp -= dmg;
     t.hitT = 1;
     if (t.isPlayer) {
@@ -933,10 +954,10 @@ export class Game {
     // キーボードだけで視点操作（矢印キー）
     let lx = 0,
       ly = 0;
-    if (this.keys.has('ArrowLeft')) lx -= 1;
-    if (this.keys.has('ArrowRight')) lx += 1;
-    if (this.keys.has('ArrowUp')) ly -= 1;
-    if (this.keys.has('ArrowDown')) ly += 1;
+    if (this.keys.has('ArrowLeft')) lx += 1;
+    if (this.keys.has('ArrowRight')) lx -= 1;
+    if (this.keys.has('ArrowUp')) ly += 1;
+    if (this.keys.has('ArrowDown')) ly -= 1;
     if (lx || ly) {
       const fast = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1.4 : 1;
       this.mouseDX += lx * 900 * fast * dt;
@@ -1053,6 +1074,7 @@ export class Game {
     }
     f.slowT = Math.max(0, f.slowT - dt);
     f.hitT = Math.max(0, f.hitT - dt * 3.5);
+    f.guardT = Math.max(0, f.guardT - dt);
     if (f.skillAnim > 0) f.skillAnim += dt * 2.2;
     if (f.skillAnim > 1) f.skillAnim = 0;
     if (f.alive) {
@@ -1273,8 +1295,11 @@ export class Game {
         // ターゲット探索
         let best: Fighter | null = null,
           bd = 42;
+        const onPlayer = this.fighters.filter((x) => x !== f && x.alive && !x.isPlayer && x.ai.target === this.player).length;
+        const prevTarget = ai.target;
         for (const o of this.fighters) {
           if (o === f || !o.alive) continue;
+          if (o.isPlayer && prevTarget !== o && onPlayer >= MAX_CPU_ON_PLAYER) continue;
           const d = o.pos.distanceTo(f.pos);
           if (d < bd && Math.abs(o.pos.y - f.pos.y) < 6) {
             bd = d;
@@ -1282,6 +1307,8 @@ export class Game {
           }
         }
         ai.target = best && f.hp > f.maxHp * 0.25 ? best : null;
+        // 新しい相手を見つけたら、すぐには殴らず反応時間を置く
+        if (ai.target && ai.target !== prevTarget) ai.atkCd = Math.max(ai.atkCd, CPU_REACT[0] + Math.random() * CPU_REACT[1]);
         if (ai.target) ai.mode = 'fight';
         else {
           // コイン/アイテムを探す
@@ -1332,16 +1359,17 @@ export class Game {
         const d = Math.hypot(tx - f.pos.x, tz - f.pos.z);
         const aim = Math.atan2(tx - f.pos.x, tz - f.pos.z);
         if (d < 2.6) {
-          f.yaw += angDiff(f.yaw, aim) * Math.min(1, dt * 12);
-          if (ai.atkCd <= 0 && f.atkT <= 0) {
+          f.yaw += angDiff(f.yaw, aim) * Math.min(1, dt * 7);
+          // 相手の方を向ききってから攻撃
+          if (ai.atkCd <= 0 && f.atkT <= 0 && Math.abs(angDiff(f.yaw, aim)) < 0.5) {
             const it = this.held(f);
-            const sp = it && f.spCd <= 0 && Math.random() < 0.3;
+            const sp = it && f.spCd <= 0 && Math.random() < CPU_SPECIAL_RATE;
             this.startAttack(f, !!sp);
-            ai.atkCd = 0.5 + Math.random() * 0.6;
+            ai.atkCd = CPU_ATK_CD[0] + Math.random() * CPU_ATK_CD[1];
           }
         }
         if (d > 48) ai.mode = 'wander';
-        speed = d < 2.2 ? 0 : 6.2;
+        speed = d < 2.2 ? 0 : CPU_CHASE_SPEED;
         ai.tx = tx;
         ai.tz = tz;
       } else if (ai.mode === 'fight') ai.mode = 'wander';
