@@ -335,7 +335,7 @@ export class Game {
     // 全アイテムのテンプレートは遅延生成
     this.loading = '';
     if (this.autoSkipPrep) this.skipPrep();
-    else this.addFeed('ホームセンターに到着！ 3分以内に日用品を集めよう。（P：準備をスキップ）', 'info');
+    else this.addFeed('ホームセンターに到着！ 3分以内に日用品を集めよう。P：準備をスキップ', 'info');
     this.last = performance.now();
     const loop = (t: number) => {
       if (this.disposed) return;
@@ -664,7 +664,7 @@ export class Game {
     }
     const it = f.inv[slot];
     if (this.phase === 'prep') {
-      if (f.isPlayer) this.addFeed('準備フェーズでは道具を握れません（本編で使用）。', 'warn');
+      if (f.isPlayer) this.addFeed('準備フェーズでは道具を握れません。', 'warn');
       return;
     }
     if (it.def.heal) {
@@ -1253,7 +1253,7 @@ export class Game {
       this.addFeed(`${killer.name} が ${t.name} を倒した！ 🪙${t.coins}獲得`, 'bad');
     } else {
       this.dropCoins(t.pos, t.coins);
-      this.addFeed(`${t.name} 脱落（${why}）`, 'bad');
+      this.addFeed(`💀 ${t.name} 脱落：${why}`, 'bad');
     }
     t.coins = 0;
     t.pend = null;
@@ -1376,7 +1376,7 @@ export class Game {
     f.inv.push({ def: d, dur: 1 });
     if (f.isPlayer) this.recordDex(d);
     if (f.isPlayer) {
-      this.addFeed(`${d.name}を購入（-${price}コイン）`, 'good');
+      this.addFeed(`${d.name}を購入 -${price}コイン`, 'good');
       this.beep(740, 0.1, 'triangle', 0.05);
     }
     return `${d.name}を購入しました`;
@@ -1466,7 +1466,7 @@ export class Game {
       this.result = k && !k.alive ? 'win' : 'lose';
       const rank = [...this.fighters].sort((a, b) => b.kdmg - a.kdmg);
       this.place = rank.indexOf(this.player) + 1;
-      this.winner = `${rank[0].name}（⚔${Math.round(rank[0].kdmg)}）`;
+      this.winner = `${rank[0].name} ⚔${Math.round(rank[0].kdmg)}`;
       k?.hideWarn();
       this.addFeed(this.result === 'win' ? `🎉 討伐成功！ MVP：${this.winner}` : this.fighters.some((f) => f.alive) ? '⌛ 時間切れ… 怪獣は街の奥へ去っていった' : '💀 全滅… 討伐失敗', this.result === 'win' ? 'good' : 'bad');
       document.exitPointerLock?.();
@@ -1475,7 +1475,7 @@ export class Game {
     const rank = [...this.fighters].sort((a, b) =>
       a.alive === b.alive ? b.coins - a.coins || b.elimAt - a.elimAt : a.alive ? -1 : 1,
     );
-    this.winner = rank[0].name + `（🪙${rank[0].coins}）`;
+    this.winner = rank[0].name + ` 🪙${rank[0].coins}`;
     this.place = rank.indexOf(this.player) + 1;
     this.addFeed(`試合終了！ 優勝：${this.winner}`, 'info');
     document.exitPointerLock?.();
@@ -2862,7 +2862,7 @@ export class Game {
       total: this.fighters.length,
       ranking,
       feed: this.feed.filter((f) => this.clock - f.t < 12),
-      prompt: near ? `E：拾う  ${near.def!.name}（${near.def!.attr}／${near.def!.type}）` : '',
+      prompt: near ? `E：拾う  ${near.def!.name} ${near.def!.attr}／${near.def!.type}` : '',
       hurt: this.hurtFlash,
       specName: sp ? sp.def.special.name : '',
       spectating: this.ghost.free ? '自由カメラ' : spec ? spec.name : '',

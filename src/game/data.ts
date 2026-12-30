@@ -370,8 +370,8 @@ export interface CharDef {
 export const CHARS: CharDef[] = [
   {
     id: 'takeshi', name: 'たけし', short: 'たけし', height: 1.72, slots: 12, skin: 0xe8b890, hair: 0x1c1410, shirt: 0xd8382c, pants: 0x2a3a5a, accent: 0xf0f0ee,
-    passive: { name: 'たけしポケット', desc: 'ストレージボックス枠 +2（合計12枠）' },
-    active: { name: 'たけしパンチ', desc: '「硬」タイプのアイテムの攻撃力 5%アップ（ON/OFF切替）', dur: 0, cd: 0 },
+    passive: { name: 'たけしポケット', desc: 'ストレージボックス枠 +2' },
+    active: { name: 'たけしパンチ', desc: '「硬」タイプのアイテムの攻撃力 5%アップ。ON/OFF切替', dur: 0, cd: 0 },
   },
   {
     id: 'kusa', name: '草', short: '草', height: 1.66, slots: 10, skin: 0xf0c8a0, hair: 0x3a8a2a, shirt: 0x58a83a, pants: 0x6a5a3a, accent: 0xf0e8c0,
@@ -390,8 +390,8 @@ export const CHARS: CharDef[] = [
   },
   {
     id: 'god', name: 'ハイパーウルトラスーパーゴッド超絶ミラクル超絶神たけし', short: '超絶神たけし', height: 1.9, slots: 14, skin: 0xf0c890, hair: 0xf0c020, shirt: 0xf0c020, pants: 0xf0f0ee, accent: 0xd8201c,
-    passive: { name: 'ハイパーウルトラスーパーゴッド超絶ミラクル超絶神たけしポケット', desc: 'ストレージ枠 +4（合計14枠）。ただしショップの商品の値段が1.5倍' },
-    active: { name: 'ハイパーウルトラスーパーゴッド超絶ミラクル超絶神たけしパンチ', desc: '「硬」アイテムの攻撃力 10%アップ。ただし発動・攻撃時に5%の確率で自分に50ダメージ（ON/OFF切替）', dur: 0, cd: 0 },
+    passive: { name: 'ハイパーウルトラスーパーゴッド超絶ミラクル超絶神たけしポケット', desc: 'ストレージ枠 +4。ただしショップの商品の値段が1.5倍' },
+    active: { name: 'ハイパーウルトラスーパーゴッド超絶ミラクル超絶神たけしパンチ', desc: '「硬」アイテムの攻撃力 10%アップ。ただし発動・攻撃時に5%の確率で自分に50ダメージ。ON/OFF切替', dur: 0, cd: 0 },
   },
   {
     id: 'minori', name: 'みのり', short: 'みのり', height: 1.6, slots: 10, skin: 0xf4d2b4, hair: 0x4a2418, shirt: 0xf2a2c2, pants: 0x34477a, accent: 0x7ad0f0,

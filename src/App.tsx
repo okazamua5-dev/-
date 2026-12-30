@@ -295,7 +295,7 @@ export default function App() {
             <h1 className="mt-1 text-5xl font-black tracking-widest sm:text-6xl" style={{ textShadow: '0 0 30px #f59e0b, 0 4px 0 #7c2d12' }}>
               ティッシュ
             </h1>
-            <p className="mt-2 text-xs text-slate-300 sm:text-sm">ホームセンターで日用品を集め（{MATCH.prep / 60}分）→ 新東京で{MATCH.main / 60}分間Tコインを奪い合え！ 凶器を握ったら即アウト。</p>
+            <p className="mt-2 text-xs text-slate-300 sm:text-sm">ホームセンターで{MATCH.prep / 60}分間日用品を集め → 新東京で{MATCH.main / 60}分間Tコインを奪い合え！ 凶器を握ったら即アウト。</p>
           </div>
           <div className="mt-5 grid grid-cols-3 gap-2 sm:mt-6 sm:gap-3 md:grid-cols-6">
             {CHARS.map((c) => (
@@ -319,11 +319,11 @@ export default function App() {
                 <div className="ml-1 text-slate-300">{ch.passive.desc}</div>
               </div>
               <div className="mt-2 text-sm">
-                <span className="rounded bg-fuchsia-600 px-1.5 py-0.5 text-xs">ボタン(R)</span> <b>{ch.active.name}</b>
+                <span className="rounded bg-fuchsia-600 px-1.5 py-0.5 text-xs">スキル R</span> <b>{ch.active.name}</b>
                 <div className="ml-1 text-slate-300">
                   {ch.active.desc}
-                  {ch.active.dur > 0 && `（発動：${ch.active.dur}秒`}
-                  {ch.active.cd > 0 && (ch.active.dur > 0 ? ` ／ クール：${ch.active.cd}秒）` : `（クール：${ch.active.cd}秒）`)}
+                  {ch.active.dur > 0 && ` ／ 発動 ${ch.active.dur}秒`}
+                  {ch.active.cd > 0 && ` ／ クール ${ch.active.cd}秒`}
                 </div>
               </div>
             </div>
@@ -344,7 +344,7 @@ export default function App() {
                   <div>右クリック / F / K：必殺技</div>
                   <div>E：拾う ／ 1〜0：装備・回復を使う</div>
                   <div>R：キャラスキル ／ Q：素手 ／ G：捨てる</div>
-                  <div>B：ショップ（回復のみ）</div>
+                  <div>B：回復ショップ</div>
                   <div>Tab：ストレージ</div>
                 </div>
               )}
@@ -356,9 +356,9 @@ export default function App() {
               <span>
                 <span className="block text-lg font-black text-amber-300">日用品図鑑</span>
                 <span className="block text-xs text-slate-300">
-                  獲得 {ITEMS.filter((i) => getCollection().has(i.id)).length} / {ITEMS.length} 種（凶器 {WEAPONS.length} ・ 回復 {HEALS.length} 種も収録）
+                  獲得 {ITEMS.filter((i) => getCollection().has(i.id)).length} / {ITEMS.length} 種
                 </span>
-                <span className="block text-[11px] text-sky-300">🎯 新登場：撃てる・投げられる遠距離型日用品 {RANGED_ITEM_COUNT}種（＋水鉄砲）</span>
+                <span className="block text-[11px] text-sky-300">🎯 新登場：撃てる・投げられる遠距離型日用品 {RANGED_ITEM_COUNT}種</span>
               </span>
               <span className="ml-2 text-amber-300 transition group-hover:translate-x-1">▶</span>
             </button>
@@ -388,7 +388,7 @@ export default function App() {
               <div className="flex items-center justify-between text-sm">
                 <span className="font-bold text-amber-300">参加人数</span>
                 <span className="text-lg font-black">
-                  {players}人 <span className="text-xs font-normal text-slate-400">（あなた＋CPU {players - 1}人）</span>
+                  {players}人
                 </span>
               </div>
               <div className="mt-2 flex items-center gap-2">
@@ -412,9 +412,9 @@ export default function App() {
           ) : mode === 'kaiju' ? (
             <div className="mx-auto mt-3 max-w-xl rounded-xl border border-rose-400/30 bg-rose-950/40 p-3 text-sm leading-relaxed sm:p-4">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-rose-300">100人怪獣討伐（協力戦）</span>
+                <span className="font-bold text-rose-300">100人怪獣討伐</span>
                 <span className="text-lg font-black">
-                  {KAIJU_PLAYERS}人 <span className="text-xs font-normal text-slate-400">（あなた＋CPU {KAIJU_PLAYERS - 1}人）</span>
+                  {KAIJU_PLAYERS}人
                 </span>
               </div>
               <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-slate-300">
@@ -447,7 +447,7 @@ export default function App() {
               <div className="flex items-center justify-between">
                 <span className="font-bold text-sky-300">100人バトル</span>
                 <span className="text-lg font-black">
-                  {BR_PLAYERS}人 <span className="text-xs font-normal text-slate-400">（あなた＋CPU {BR_PLAYERS - 1}人）</span>
+                  {BR_PLAYERS}人
                 </span>
               </div>
               <div className="mt-1 text-xs text-slate-300">ルールは通常バトルと同じで、参加人数だけ100人になります。</div>
@@ -473,9 +473,9 @@ export default function App() {
                   }
                 }}
               />
-              ⏩ 準備フェーズ（ホームセンター）をスキップしていきなり本編から
+              ⏩ 準備フェーズをスキップしていきなり本編から
             </label>
-            {skipPrep && <div className="mt-1 text-[11px] text-slate-400">空き枠は棚の日用品でおまかせ補充されます（回復用に3枠は空けておきます）</div>}
+            {skipPrep && <div className="mt-1 text-[11px] text-slate-400">空き枠は棚の日用品でおまかせ補充されます</div>}
           </div>
         </div>
       </div>
@@ -609,7 +609,7 @@ export default function App() {
               }}
               className="absolute bottom-[3.75rem] left-1/2 z-20 -translate-x-1/2 rounded-full border border-amber-300/60 bg-black/65 px-3 py-1.5 text-xs font-bold text-amber-200 shadow-lg backdrop-blur hover:bg-amber-500/30 sm:bottom-20 sm:px-4 sm:text-sm"
             >
-              ⏩ 準備をスキップ{mobile ? '' : '（P）'}
+              ⏩ {mobile ? '' : 'P：'}準備をスキップ
             </button>
           )}
           {/* ホットバー */}
@@ -620,7 +620,7 @@ export default function App() {
                 <button
                   key={i}
                   onClick={() => game && pl && game.equip(pl, h.eq === i ? -1 : i)}
-                  title={it ? `${it.name}${it.ranged ? '（遠距離）' : ''}\n${it.attr}／${it.type}\n攻撃${it.atk} ${it.ranged ? '弾数' : '耐久'}${it.dur}/${it.maxDur}\n必殺：${it.special}` : '空き枠'}
+                  title={it ? `${it.name}${it.ranged ? ' 🎯遠距離' : ''}\n${it.attr}／${it.type}\n攻撃${it.atk} ${it.ranged ? '弾数' : '耐久'}${it.dur}/${it.maxDur}\n必殺：${it.special}` : '空き枠'}
                   className={`relative h-11 w-11 shrink-0 rounded-lg border-2 text-center sm:h-14 sm:w-14 ${h.eq === i ? 'border-amber-400 bg-amber-400/25' : 'border-white/20 bg-white/10'}`}
                 >
                   <span className="absolute left-1 top-0 text-[10px] text-slate-300">{(i + 1) % 10}</span>
@@ -650,8 +650,8 @@ export default function App() {
           {/* 幽霊 */}
           {!h.alive && h.phase !== 'ended' && (
             <div className="pointer-events-none absolute bottom-40 left-1/2 max-w-[90vw] -translate-x-1/2 rounded-xl bg-indigo-950/80 px-3 py-2 text-center sm:bottom-24 sm:px-5">
-              <div className="text-base font-bold text-indigo-200 sm:text-lg">👻 幽霊モード（観戦中）：{h.spectating}</div>
-              <div className="text-xs text-slate-300">{mobile ? '画面ドラッグで視点操作 ／ 右のボタンで観戦切替・自由カメラ' : 'Q/E：観戦相手の切替 ／ V：自由カメラ（WASD・Space上昇・Ctrl下降）／ マウス or 矢印キーで視点'}</div>
+              <div className="text-base font-bold text-indigo-200 sm:text-lg">👻 観戦中：{h.spectating}</div>
+              <div className="text-xs text-slate-300">{mobile ? '画面ドラッグで視点操作 ／ 右のボタンで観戦切替・自由カメラ' : 'Q/E：観戦相手の切替 ／ V：自由カメラ ／ マウス or 矢印キーで視点'}</div>
             </div>
           )}
           {/* ポインタ未ロック */}
@@ -669,9 +669,9 @@ export default function App() {
             <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60" onClick={() => setStore(false)}>
               <div className="max-h-[85dvh] w-[calc(100vw-1.5rem)] max-w-[760px] overflow-auto rounded-2xl bg-slate-900 p-3 shadow-2xl sm:p-4" onClick={(e) => e.stopPropagation()}>
                 <div className="mb-2 flex items-center justify-between">
-                  <div className="text-base font-black text-amber-300 sm:text-xl">📦 ストレージボックス（{h.inv.length}/{h.slotMax}）</div>
+                  <div className="text-base font-black text-amber-300 sm:text-xl">📦 ストレージボックス {h.inv.length}/{h.slotMax}</div>
                   <button className="rounded bg-slate-700 px-3 py-1 text-sm" onClick={() => setStore(false)}>
-                    閉じる (Tab)
+                    Tab：閉じる
                   </button>
                 </div>
                 <div className="text-xs text-slate-400">10枠すべてを日用品で埋めると、本編で回復アイテムを買えません。</div>
@@ -708,7 +708,7 @@ export default function App() {
             <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60" onClick={() => setShop(false)}>
               <div className="max-h-[85dvh] w-[calc(100vw-1.5rem)] max-w-[620px] overflow-auto rounded-2xl bg-slate-900 p-3 shadow-2xl sm:p-4" onClick={(e) => e.stopPropagation()}>
                 <div className="flex items-center justify-between">
-                  <div className="text-base font-black text-amber-300 sm:text-xl">🏪 ショップ（回復アイテムのみ）</div>
+                  <div className="text-base font-black text-amber-300 sm:text-xl">🏪 回復ショップ</div>
                   <div className="font-bold text-amber-200">🪙 {h.coins}</div>
                 </div>
                 <div className="text-xs text-slate-400">空き枠 {h.slotMax - h.inv.length}。{pl?.char.id === 'god' ? '※超絶神たけし：価格1.5倍' : ''}{h.phase === 'prep' ? ' ※買い物は本編から' : ''}</div>
@@ -731,7 +731,7 @@ export default function App() {
                 <div className="mt-2 flex items-center justify-between">
                   <div className="text-sm text-amber-200">{msg}</div>
                   <button className="rounded bg-slate-700 px-3 py-1 text-sm" onClick={() => setShop(false)}>
-                    閉じる (B)
+                    B：閉じる
                   </button>
                 </div>
               </div>
@@ -758,7 +758,7 @@ export default function App() {
                   {h.ranking.map((r, i) => (
                     <div key={i} className={`flex justify-between rounded px-2 py-0.5 ${r.me ? 'bg-amber-500/20 font-bold' : 'bg-white/5'}`}>
                       <span>
-                        {i + 1}. {r.name} {r.alive ? '' : '（脱落）'}
+                        {i + 1}. {r.name} {r.alive ? '' : '💀'}
                       </span>
                       <span>{h.mode === 'kaiju' ? '⚔' : '🪙'} {r.coins}</span>
                     </div>
