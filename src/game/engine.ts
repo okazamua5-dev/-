@@ -1000,8 +1000,9 @@ export class Game {
     // キーボードだけで視点操作（矢印キー）
     let lx = 0,
       ly = 0;
-    if (this.keys.has('ArrowLeft')) lx += 1;
-    if (this.keys.has('ArrowRight')) lx -= 1;
+    // 左矢印＝左を向く／右矢印＝右を向く（マウスを左右に動かしたときと同じ向き）
+    if (this.keys.has('ArrowLeft')) lx -= 1;
+    if (this.keys.has('ArrowRight')) lx += 1;
     if (this.keys.has('ArrowUp')) ly += 1;
     if (this.keys.has('ArrowDown')) ly -= 1;
     if (lx || ly) {
