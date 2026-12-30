@@ -409,5 +409,5 @@ export const MAX_PLAYERS = 50;
 export const BR_PLAYERS = 100;
 /** 100人怪獣討伐モードの参加人数と、怪獣の体力（1人あたり） */
 export const KAIJU_PLAYERS = 100;
-export const KAIJU_HP_PER_PLAYER = 170;
+export const KAIJU_HP_PER_PLAYER = 300;
 export const DEFAULT_PLAYERS = 8;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Game, HudState, type GameMode } from './game/engine';
+import { KAIJU_SPECIES } from './game/kaiju';
 import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, RANGED_ITEM_COUNT } from './game/data';
 import MobileControls from './MobileControls';
 import ItemDex from './ItemDex';
@@ -115,6 +116,18 @@ export default function App() {
     const m = localStorage.getItem('tissue.mode');
     return m === 'br100' || m === 'kaiju' ? m : 'normal';
   });
+  const [kaijuKey, setKaijuKey] = useState(() => {
+    const k = localStorage.getItem('tissue.kaiju') || 'random';
+    return k === 'random' || KAIJU_SPECIES.some((s) => s.key === k) ? k : 'random';
+  });
+  const changeKaiju = (k: string) => {
+    setKaijuKey(k);
+    try {
+      localStorage.setItem('tissue.kaiju', k);
+    } catch {
+      /* ignore */
+    }
+  };
   const [kbMode, setKbMode] = useState(false);
   const [mobile, setMobile] = useState(() => window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768);
   const shopRef = useRef(false);
@@ -127,14 +140,14 @@ export default function App() {
     setScreen('play');
     setTimeout(async () => {
       const cv = canvasRef.current!;
-      const g = new Game(cv, sel, (h) => setHud(h), players, mode);
+      const g = new Game(cv, sel, (h) => setHud(h), players, mode, kaijuKey);
       g.autoSkipPrep = skipPrep;
       gameRef.current = g;
       (window as unknown as { __game?: Game }).__game = g;
       (g as unknown as { __defs: unknown }).__defs = { ITEMS, WEAPONS, HEALS };
       await g.init();
     }, 50);
-  }, [sel, players, skipPrep, mode]);
+  }, [sel, players, skipPrep, mode, kaijuKey]);
   const changeMode = (m: GameMode) => {
     setMode(m);
     try {
@@ -408,9 +421,25 @@ export default function App() {
                 <li>全員が味方。味方の攻撃は当たりません。準備フェーズで日用品を集めてから本編へ。</li>
                 <li>本編の新東京に巨大怪獣が出現。制限時間内に全員で体力を削りきれば討伐成功。</li>
                 <li>近接攻撃は足元に、遠距離型は体のどこにでも当たります。</li>
-                <li>赤い円・帯は攻撃予告（かみつき・大地踏み・突進）。塗りつぶされる前に逃げよう。</li>
+                <li>赤い円・帯・輪は攻撃予告。塗りつぶされる前に範囲の外へ逃げよう。</li>
                 <li>全滅または時間切れで失敗。順位は怪獣に与えたダメージで決まります。</li>
               </ul>
+              <div className="mt-2 text-xs font-bold text-rose-200">出現する怪獣</div>
+              <div className="mt-1 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {[{ key: 'random', name: 'おまかせ', emoji: '🎲', desc: '6種類からランダム' }, ...KAIJU_SPECIES].map((k) => (
+                  <button
+                    key={k.key}
+                    onClick={() => changeKaiju(k.key)}
+                    title={k.desc}
+                    className={`rounded-lg border px-1.5 py-1 text-left text-[11px] leading-tight transition ${kaijuKey === k.key ? 'border-rose-300 bg-rose-500/30 text-white' : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'}`}
+                  >
+                    <div className="font-bold">
+                      {k.emoji} {k.name}
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-400">{kaijuKey === 'random' ? '試合ごとに怪獣が変わります' : KAIJU_SPECIES.find((k) => k.key === kaijuKey)?.desc}</div>
               <div className="mt-1.5 text-center text-[11px] text-slate-400">※端末によっては動作が重くなります</div>
             </div>
           ) : (

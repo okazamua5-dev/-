@@ -128,7 +128,7 @@ export async function loadAssets(onProgress?: (done: number, total: number) => v
     files.add(b.file);
     if (b.lod) files.add(b.lod);
   }
-  for (const m of Object.values(manifest.monsters || {})) files.add(m.file);
+  // 怪獣は種類が多いので、使うときに ensureMonster() で1体分だけ読み込む
   const list = [...files];
   let done = 0;
   onProgress?.(0, list.length);
@@ -174,6 +174,19 @@ export function getBuildingAsset(key: string): { entry: BuildingEntry; hi: THREE
 }
 export function buildingKeys(): string[] {
   return Object.keys(manifest.buildings || {}).filter((k) => !!getBuildingAsset(k));
+}
+
+/** 怪獣のGLBを1体分読み込む（読み込み済みなら何もしない） */
+export async function ensureMonster(key: string): Promise<void> {
+  const entry = manifest.monsters?.[key];
+  if (!entry || gltfs.has(entry.file)) return;
+  try {
+    const g = await loader.loadAsync(baseUrl() + entry.file);
+    smoothTextures(g.scene);
+    gltfs.set(entry.file, g);
+  } catch (e) {
+    console.warn('[assets] 怪獣の読み込み失敗:', entry.file, e);
+  }
 }
 
 export function getMonsterAsset(key: string): { entry: MonsterEntry; gltf: GLTF } | null {

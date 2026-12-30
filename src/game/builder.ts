@@ -117,6 +117,30 @@ export class World {
     p.z = Math.max(-h, Math.min(h, p.z));
   }
 
+  /**
+   * (x,z) の半径 r の円が、高さ y0〜y1 の範囲で箱にかかっていれば、その中で一番高い天面を返す。
+   * 何も無ければ -Infinity、ワールドの外なら Infinity（CPUの進路チェック用。配列を作らない軽い版）
+   */
+  blockTop(x: number, z: number, y0: number, y1: number, r = 0.3): number {
+    const h = this.half - 1.5;
+    if (x < -h || x > h || z < -h || z > h) return Infinity;
+    let top = -Infinity;
+    const ix0 = Math.floor((x - r) / CELL),
+      ix1 = Math.floor((x + r) / CELL),
+      iz0 = Math.floor((z - r) / CELL),
+      iz1 = Math.floor((z + r) / CELL);
+    for (let ix = ix0; ix <= ix1; ix++)
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const a = this.grid.get(key(ix, iz));
+        if (!a) continue;
+        for (const b of a) {
+          if (b.y1 <= y0 || b.y0 >= y1 || b.y1 <= top) continue;
+          if (x + r > b.x0 && x - r < b.x1 && z + r > b.z0 && z - r < b.z1) top = b.y1;
+        }
+      }
+    return top;
+  }
+
   /** 天井チェック */
   ceilingAt(x: number, z: number, headY: number, r = 0.25): number {
     let c = Infinity;

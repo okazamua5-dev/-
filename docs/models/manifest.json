@@ -119,7 +119,7 @@
     }
   },
   "monsters": {
-    "kaiju": {
+    "trex": {
       "file": "monsters/TRex.glb",
       "height": 24,
       "colors": {},
@@ -130,6 +130,90 @@
         "attack": "TRex_Attack",
         "jump": "TRex_Jump",
         "death": "TRex_Death"
+      }
+    },
+    "tricera": {
+      "file": "monsters/Triceratops.glb",
+      "height": 15,
+      "colors": {
+        "Purple": "#6a4232",
+        "Brown": "#3a2a20",
+        "LightBrown": "#e4d4a8"
+      },
+      "clips": {
+        "idle": "Triceratops_Idle",
+        "walk": "Triceratops_Walk",
+        "run": "Triceratops_Run",
+        "attack": "Triceratops_Attack",
+        "jump": "Triceratops_Jump",
+        "death": "Triceratops_Death"
+      }
+    },
+    "stego": {
+      "file": "monsters/Stegosaurus.glb",
+      "height": 16,
+      "colors": {
+        "Brown": "#46623c",
+        "DarkBrown": "#26321f",
+        "LightBrown": "#d8a84a"
+      },
+      "clips": {
+        "idle": "Stegosaurus_Idle",
+        "walk": "Stegosaurus_Walk",
+        "run": "Stegosaurus_Run",
+        "attack": "Stegosaurus_Attack",
+        "jump": "Stegosaurus_Jump",
+        "death": "Stegosaurus_Death"
+      }
+    },
+    "apato": {
+      "file": "monsters/Apatosaurus.glb",
+      "height": 21,
+      "colors": {
+        "Brown": "#4e5e70"
+      },
+      "clips": {
+        "idle": "Apatosaurus_Idle",
+        "walk": "Apatosaurus_Walk",
+        "run": "Apatosaurus_Run",
+        "attack": "Apatosaurus_Attack",
+        "jump": "Apatosaurus_Jump",
+        "death": "Apatosaurus_Death"
+      }
+    },
+    "para": {
+      "file": "monsters/Parasaurolophus.glb",
+      "height": 16,
+      "colors": {
+        "Green": "#2a4a6a",
+        "LightGreen": "#6a90b0",
+        "LightYellow": "#ece2c2",
+        "Red": "#e0a020"
+      },
+      "clips": {
+        "idle": "Parasaurolophus_Idle",
+        "walk": "Parasaurolophus_Walk",
+        "run": "Parasaurolophus_Run",
+        "attack": "Parasaurolophus_Attack",
+        "jump": "Parasaurolophus_Jump",
+        "death": "Parasaurolophus_Death"
+      }
+    },
+    "raptor": {
+      "file": "monsters/Velociraptor.glb",
+      "height": 14,
+      "colors": {
+        "Brown": "#7a3020",
+        "Black": "#1c1a1a",
+        "LightBrown": "#d8b080"
+      },
+      "clips": {
+        "idle": "Velociraptor_Idle",
+        "walk": "Velociraptor_Walk",
+        "run": "Velociraptor_Run",
+        "attack": "Velociraptor_Attack",
+        "jump": "Velociraptor_Jump",
+        "death": "Velociraptor_Death"
       }
     }
   }
