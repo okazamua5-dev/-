@@ -4,11 +4,12 @@ import { buildHomeCenter } from './homecenter';
 import { buildCity, CITY } from './city';
 import { makeRig, setHeld, pose, Rig, PoseState } from './character';
 import { itemTemplate } from './props';
-import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, MINORI, ItemDef, CharDef } from './data';
+import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, MINORI, ItemDef, CharDef, RangedDef } from './data';
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
 import { loadAssets } from './assets';
 import { addToCollection } from './collection';
+import { updatePropLod } from './glbprops';
 
 export interface ItemInst {
   def: ItemDef;
@@ -74,6 +75,28 @@ export interface Fighter {
   ai: { tx: number; tz: number; wait: number; stuckT: number; lastX: number; lastZ: number; sidestep: number; sideDir: number; mode: string; wantItems: number; jumpT: number; thinkT: number; target: Fighter | null; atkCd: number };
 }
 
+/** 飛んでいる弾（遠距離型日用品） */
+interface Projectile {
+  obj: THREE.Object3D;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  dmg: number;
+  src: Fighter;
+  r: RangedDef;
+  life: number;
+  dist: number;
+  hit: Set<number>;
+  back: boolean;
+  t: number;
+}
+/** 着弾エフェクト */
+interface Fx {
+  obj: THREE.Mesh;
+  t: number;
+  dur: number;
+  grow: number;
+}
+export type GameMode = 'normal' | 'br100';
 export interface HudState {
   phase: 'prep' | 'main' | 'ended';
   timeLeft: number;
@@ -81,7 +104,7 @@ export interface HudState {
   maxHp: number;
   coins: number;
   slotMax: number;
-  inv: { name: string; attr: string; type: string; dur: number; maxDur: number; atk: number; special: string; heal: number; model: string; color: number }[];
+  inv: { name: string; attr: string; type: string; dur: number; maxDur: number; atk: number; special: string; heal: number; model: string; color: number; ranged: boolean }[];
   eq: number;
   skillName: string;
   skillState: string;
@@ -109,6 +132,11 @@ export interface HudState {
   inWater: boolean;
   locked: boolean;
   loading: string;
+  mode: GameMode;
+  /** 遠距離型を持っている */
+  ranged: boolean;
+  /** 弾が当たった表示 */
+  hitMark: number;
 }
 
 // ===== CPUの強さ調整 =====
@@ -119,6 +147,10 @@ const CPU_REACT = [0.55, 0.5]; // 接近してから最初の攻撃までの反�
 const CPU_SPECIAL_RATE = 0.12; // CPUが必殺技を使う確率
 const CPU_CHASE_SPEED = 5.0; // CPUの追跡速度(プレイヤー歩き5.4/ダッシュ8.2)
 const MAX_CPU_ON_PLAYER = 2; // 同時にプレイヤーを狙うCPUの上限
+const CPU_RANGED_CD = [0.7, 0.9]; // CPUの遠距離攻撃の追加間隔 = 0.7〜1.6秒
+const CPU_AIM_ERR = 0.07; // CPUの狙いのブレ(ラジアン)
+const gkey = (ix: number, iz: number) => (ix + 2048) * 4096 + (iz + 2048);
+const nearBuf: Fighter[] = [];
 const R = 0.34;
 const HGT = 1.75;
 const STEP = 0.5;
@@ -168,6 +200,18 @@ export class Game {
   loading = '';
   /** true なら読み込み後すぐに準備フェーズをスキップ */
   autoSkipPrep = false;
+  projs: Projectile[] = [];
+  fxs: Fx[] = [];
+  projGroup = new THREE.Group();
+  hitMark = 0;
+  /** ファイターの空間グリッド（4mマス）。毎フレーム作り直し、近くの相手だけ調べる */
+  fgrid = new Map<number, Fighter[]>();
+  frameNo = 0;
+  /** 自動画質（重いときは描画解像度を下げる） */
+  maxRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+  curRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+  perfAcc = 0;
+  perfN = 0;
   audio: AudioContext | null = null;
   fighterId = 0;
 
@@ -176,9 +220,11 @@ export class Game {
     public charId: string,
     onHud: (h: HudState) => void,
     public totalPlayers = 8,
+    public mode: GameMode = 'normal',
   ) {
     this.onHud = onHud;
-    this.totalPlayers = Math.max(2, Math.min(MAX_PLAYERS, Math.round(totalPlayers) || 8));
+    this.totalPlayers = mode === 'br100' ? BR_PLAYERS : Math.max(2, Math.min(MAX_PLAYERS, Math.round(totalPlayers) || 8));
+    this.scene.add(this.projGroup);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = true;
@@ -240,6 +286,11 @@ export class Game {
     for (let i = 0; i < this.totalPlayers - 1; i++) {
       const c = others[(i + 1 + this.rng.int(0, 2)) % others.length];
       this.makeFighter(c, `CPU${i + 1}・${c.short}`, false);
+      if (i % 12 === 11) {
+        this.loading = `キャラクターを準備中… ${i + 2}/${this.totalPlayers}`;
+        this.onHud({ ...this.emptyHud(), loading: this.loading });
+        await tick();
+      }
     }
     this.scene.add(this.hc.group);
     this.world = this.hc;
@@ -260,12 +311,33 @@ export class Game {
     const loop = (t: number) => {
       if (this.disposed) return;
       this.raf = requestAnimationFrame(loop);
-      const dt = Math.min(0.05, (t - this.last) / 1000);
+      const raw = (t - this.last) / 1000;
+      const dt = Math.min(0.05, raw);
       this.last = t;
       this.step(dt);
       this.renderer.render(this.scene, this.camera);
+      this.adaptQuality(raw);
     };
     this.raf = requestAnimationFrame(loop);
+  }
+
+  /** 1秒ごとの平均フレーム時間を見て描画解像度を自動調整（重い端末でもなめらかに） */
+  adaptQuality(raw: number) {
+    if (raw <= 0 || raw > 0.5 || document.hidden) return;
+    this.perfAcc += raw;
+    this.perfN++;
+    if (this.perfAcc < 1) return;
+    const avg = this.perfAcc / this.perfN;
+    this.perfAcc = 0;
+    this.perfN = 0;
+    let r = this.curRatio;
+    if (avg > 1 / 45) r = Math.max(0.6, r - 0.15);
+    else if (avg < 1 / 57 && r < this.maxRatio) r = Math.min(this.maxRatio, r + 0.1);
+    if (Math.abs(r - this.curRatio) > 0.01) {
+      this.curRatio = r;
+      this.renderer.setPixelRatio(r);
+      this.resize();
+    }
   }
 
   setupWorldLighting() {
@@ -598,6 +670,20 @@ export class Game {
     setHeld(f.rig, inst, (t.userData as { grip: number }).grip);
   }
 
+  /** 遠距離型を持っているときは銃口（+Z）を狙う方向に向ける */
+  aimHeld(f: Fighter, obj: THREE.Object3D, def: ItemDef) {
+    const parent = obj.parent;
+    if (!parent) return;
+    parent.updateWorldMatrix(true, false);
+    const pq = parent.getWorldQuaternion(new THREE.Quaternion());
+    let pitch = 0;
+    if (f.isPlayer && f.alive) pitch = clamp(-this.camera.getWorldDirection(new THREE.Vector3()).y, -0.6, 0.6) * 0.8;
+    const want = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, f.yaw, 0, 'YXZ'));
+    obj.quaternion.copy(pq.invert().multiply(want));
+    const grip = (itemTemplate(def).userData as { grip: number }).grip;
+    obj.position.set(0, -grip, 0).applyQuaternion(obj.quaternion);
+  }
+
   dmgMult(f: Fighter, def: ItemDef) {
     let m = 1;
     if (f.char.id === 'takeshi' && f.toggle && def.attr === '硬') m *= 1.05;
@@ -609,14 +695,20 @@ export class Game {
   startAttack(f: Fighter, special = false) {
     if (!f.alive || f.atkT > 0 || this.phase !== 'main') return;
     const it = this.held(f);
+    const rg = it?.def.ranged;
     if (special) {
       if (!it || f.spCd > 0) return;
       const k = it.def.special.kind;
       f.atkSpecial = true;
       f.atkKind = k === 'smash' ? 'special' : k === 'combo' ? 'spin' : 'punch';
       f.atkDur = k === 'smash' ? 1.0 : k === 'combo' ? 0.9 : 0.7;
+      if (rg) f.atkKind = rg.kind === 'shot' || rg.kind === 'stream' || rg.kind === 'spread' ? 'punch' : 'swing';
       f.spCd = 6;
       if (f.isPlayer) this.addFeed(`必殺技！ ${it.def.special.name}`, 'good');
+    } else if (rg) {
+      f.atkSpecial = false;
+      f.atkKind = rg.kind === 'shot' || rg.kind === 'stream' || rg.kind === 'spread' ? 'punch' : 'swing';
+      f.atkDur = rg.rate;
     } else {
       f.atkSpecial = false;
       f.atkKind = it ? 'swing' : 'punch';
@@ -628,6 +720,11 @@ export class Game {
     if (f.char.id === 'god' && f.toggle && Math.random() < 0.05) {
       this.hurt(f, 50, null, { direct: false });
       if (f.isPlayer) this.addFeed('神パンチの反動！ 50ダメージ！', 'bad');
+    }
+    // 遠距離型は発射の瞬間に狙う
+    if (rg) {
+      if (f.isPlayer) f.yaw = this.camYaw;
+      return;
     }
     // 自動エイム
     const tgt = this.nearestEnemy(f, 5, f.isPlayer ? 1.1 : 0.9, f.isPlayer ? this.camYaw : f.yaw);
@@ -654,6 +751,11 @@ export class Game {
   /** 攻撃判定 (近接) */
   doHit(f: Fighter) {
     const it = this.held(f);
+    if (it?.def.ranged) {
+      this.fireRanged(f, it);
+      f.atkHit++;
+      return;
+    }
     const kind = f.atkSpecial && it ? it.def.special.kind : 'normal';
     let atk = it ? it.def.atk : 4;
     atk *= it ? this.dmgMult(f, it.def) : 1;
@@ -677,15 +779,7 @@ export class Game {
       let dmg = atk;
       if (kind === 'combo') dmg = atk / 2.4;
       if (kind === 'splash') dmg = atk * 0.5;
-      // みのり常時スキル「会心の一撃」: 2%でダメージ1.5倍
-      if (f.char.id === 'minori' && Math.random() < MINORI.critRate) {
-        dmg *= MINORI.critMult;
-        if (f.isPlayer) {
-          this.addFeed(`💥 会心の一撃！ ${o.name}に${Math.round(dmg)}ダメージ`, 'good');
-          this.beep(1320, 0.12, 'square', 0.06);
-          this.shake = Math.max(this.shake, 0.4);
-        } else if (o.isPlayer) this.addFeed(`💥 ${f.name}の会心の一撃！`, 'bad');
-      }
+      dmg = this.critRoll(f, o, dmg);
       this.hurt(o, dmg, f, { direct: true, knock: kind === 'smash' ? 9 : kind === 'combo' ? 3 : 5, dir: [dx / (d || 1), dz / (d || 1)] });
       if (kind === 'splash') {
         o.dotT = 4;
@@ -713,7 +807,316 @@ export class Game {
     f.atkHit++;
   }
 
-  hurt(t: Fighter, dmg: number, src: Fighter | null, o: { direct?: boolean; knock?: number; dir?: number[] } = {}) {
+  /** みのり常時スキル「会心の一撃」: 2%でダメージ1.5倍 */
+  critRoll(f: Fighter, o: Fighter, dmg: number) {
+    if (f.char.id !== 'minori' || Math.random() >= MINORI.critRate) return dmg;
+    dmg *= MINORI.critMult;
+    if (f.isPlayer) {
+      this.addFeed(`💥 会心の一撃！ ${o.name}に${Math.round(dmg)}ダメージ`, 'good');
+      this.beep(1320, 0.12, 'square', 0.06);
+      this.shake = Math.max(this.shake, 0.4);
+    } else if (o.isPlayer) this.addFeed(`💥 ${f.name}の会心の一撃！`, 'bad');
+    return dmg;
+  }
+
+  // ====== 遠距離型日用品 ======
+  /** 弾を発射する */
+  fireRanged(f: Fighter, it: ItemInst) {
+    const r = it.def.ranged!;
+    const sp = f.atkSpecial;
+    const h = f.char.height;
+    const fwd = new THREE.Vector3(Math.sin(f.yaw), 0, Math.cos(f.yaw));
+    const muzzle = new THREE.Vector3(f.pos.x, f.pos.y + h * 0.78, f.pos.z).addScaledVector(fwd, 0.45);
+    // 狙う点
+    let aim: THREE.Vector3;
+    if (f.isPlayer) {
+      const cam = this.camera;
+      const dir = cam.getWorldDirection(new THREE.Vector3());
+      let best: THREE.Vector3 | null = null,
+        ba = 0.11;
+      for (const o of this.fighters) {
+        if (o === f || !o.alive) continue;
+        const c = new THREE.Vector3(o.pos.x, o.pos.y + o.char.height * 0.6, o.pos.z);
+        const v = c.clone().sub(cam.position);
+        if (c.distanceTo(muzzle) > r.range * 1.15) continue;
+        const a = v.angleTo(dir);
+        if (a < ba && this.clearLine(muzzle, c)) {
+          ba = a;
+          best = c;
+        }
+      }
+      if (best) aim = best;
+      else {
+        const far = r.range + this.camDist;
+        const hit = this.world.raycast(cam.position, dir, far);
+        aim = cam.position.clone().addScaledVector(dir, Math.min(hit, far));
+      }
+    } else {
+      const o = f.ai.target;
+      aim = o ? new THREE.Vector3(o.pos.x, o.pos.y + o.char.height * 0.6, o.pos.z) : muzzle.clone().addScaledVector(fwd, 10);
+      // CPUの狙いはブレる（動いていれば避けられる）
+      const e = (Math.random() - 0.5) * 2 * CPU_AIM_ERR;
+      const rel = aim.clone().sub(muzzle);
+      rel.applyAxisAngle(new THREE.Vector3(0, 1, 0), e);
+      aim = muzzle.clone().add(rel);
+    }
+    const rel = aim.clone().sub(muzzle);
+    const dh = Math.max(0.3, Math.hypot(rel.x, rel.z));
+    f.yaw = Math.atan2(rel.x, rel.z);
+    // 弾道（重力があれば低い弾道で届く角度を計算）
+    const v = r.speed;
+    let ang: number;
+    if (r.grav > 0.01) {
+      const v2 = v * v;
+      const disc = v2 * v2 - r.grav * (r.grav * dh * dh + 2 * rel.y * v2);
+      ang = disc >= 0 ? Math.atan((v2 - Math.sqrt(disc)) / (r.grav * dh)) : Math.PI / 4;
+    } else ang = Math.atan2(rel.y, dh);
+    ang = clamp(ang, -0.8, 1.0);
+    // 弾の数と広がり
+    let n = r.pellets ?? 1;
+    let fan = r.spread ?? 0;
+    if (sp) {
+      n = r.pellets ? r.pellets * 2 : 5;
+      fan = Math.max(fan * 1.4, 0.28);
+    }
+    let dmg = it.def.atk * this.dmgMult(f, it.def);
+    if (f.char.id === 'kusa' && Math.random() < 0.5) dmg *= 1.02;
+    if (sp) dmg *= it.def.special.power * 0.7;
+    const baseYaw = Math.atan2(rel.x, rel.z);
+    for (let i = 0; i < n; i++) {
+      let yaw = baseYaw,
+        pitch = ang;
+      if (n > 1) {
+        if (r.kind === 'spread') {
+          yaw += (Math.random() - 0.5) * 2 * fan;
+          pitch += (Math.random() - 0.5) * fan * 0.6;
+        } else yaw += (i / (n - 1) - 0.5) * 2 * fan;
+      }
+      const vel = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(v * (r.kind === 'spread' ? 0.9 + Math.random() * 0.2 : 1));
+      this.spawnProj(f, it.def, r, muzzle, vel, dmg);
+    }
+    // 弾数（耐久）
+    it.dur -= sp ? 3 : 1;
+    if (it.dur <= 0) {
+      const nm = it.def.name;
+      f.inv.splice(f.eq, 1);
+      f.eq = -1;
+      this.refreshHeld(f);
+      if (f.isPlayer) this.addFeed(`${nm}を使い切った！`, 'warn');
+    }
+    if (f.isPlayer) {
+      const pitchBy: Record<string, number> = { band: 900, pebble: 520, dart: 700, bean: 1100, disc: 380, boomerang: 300, paper: 620, balloon: 260, water: 1400 };
+      this.beep(pitchBy[r.proj] ?? 600, 0.05, r.proj === 'water' ? 'sine' : 'triangle', 0.04);
+      this.shake = Math.max(this.shake, sp ? 0.18 : 0.05);
+    }
+  }
+
+  /** 視線が通るか（壁越しに撃てないように） */
+  clearLine(a: THREE.Vector3, b: THREE.Vector3) {
+    const d = b.clone().sub(a);
+    const len = d.length();
+    if (len < 0.01) return true;
+    return this.world.raycast(a, d.divideScalar(len), len) >= len - 0.3;
+  }
+
+  projTpl = new Map<string, THREE.Object3D>();
+  /** 弾の見た目（種類ごとに共有ジオメトリ） */
+  projObj(def: ItemDef, r: RangedDef): THREE.Object3D {
+    const key = ['disc', 'boomerang', 'paper', 'balloon'].includes(r.proj) ? `${r.proj}:${def.id}` : r.proj;
+    let t = this.projTpl.get(key);
+    if (!t) {
+      const M = (c: number, o: Partial<THREE.MeshStandardMaterialParameters> = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5, ...o });
+      const g = new THREE.Group();
+      if (r.proj === 'band') g.add(new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.005, 4, 14), M(0xd8a24a)));
+      else if (r.proj === 'pebble') g.add(new THREE.Mesh(new THREE.DodecahedronGeometry(0.028), M(0x8a8680, { roughness: 0.9, flatShading: true })));
+      else if (r.proj === 'bean') g.add(new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), M(0xe2c48a)));
+      else if (r.proj === 'dart') {
+        const body = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.07, 10), M(0x2a7ae8, { roughness: 0.9 }));
+        body.rotation.x = Math.PI / 2;
+        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.0115, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2), M(0xf06020));
+        tip.rotation.x = Math.PI / 2;
+        tip.position.z = 0.035;
+        g.add(body, tip);
+      } else if (r.proj === 'water') {
+        const m = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), new THREE.MeshStandardMaterial({ color: 0x8ad8ff, roughness: 0.05, transparent: true, opacity: 0.7 }));
+        m.scale.set(0.8, 0.8, 2.4);
+        g.add(m);
+      } else {
+        // 投げ物は手に持つモデルそのもの（中心で回転するように寄せる）
+        const src = itemTemplate(def).clone();
+        const box = new THREE.Box3().setFromObject(src);
+        const c = box.getCenter(new THREE.Vector3());
+        src.position.sub(c);
+        g.add(src);
+      }
+      t = g;
+      this.projTpl.set(key, t);
+    }
+    return t.clone();
+  }
+
+  spawnProj(f: Fighter, def: ItemDef, r: RangedDef, from: THREE.Vector3, vel: THREE.Vector3, dmg: number) {
+    if (this.projs.length > 500) {
+      const old = this.projs.shift()!;
+      this.projGroup.remove(old.obj);
+    }
+    const obj = this.projObj(def, r);
+    obj.position.copy(from);
+    this.projGroup.add(obj);
+    const life = r.kind === 'boomerang' ? 3.2 : (r.range / r.speed) * 2 + 0.6;
+    this.projs.push({ obj, pos: from.clone(), vel, dmg, src: f, r, life, dist: 0, hit: new Set(), back: false, t: 0 });
+  }
+
+  /** 弾の移動と当たり判定 */
+  projTick(dt: number) {
+    const w = this.world;
+    for (let i = this.projs.length - 1; i >= 0; i--) {
+      const p = this.projs[i];
+      let alive = true;
+      p.t += dt;
+      const steps = Math.max(1, Math.ceil((p.vel.length() * dt) / 0.35));
+      const h = dt / steps;
+      for (let s = 0; s < steps && alive; s++) {
+        if (p.r.kind === 'boomerang') {
+          // まっすぐ飛び、射程まで行ったら持ち主の方へ戻る（行きと帰りの両方で当たる）
+          if (!p.back && (p.dist > p.r.range || p.t > 1.1)) {
+            p.back = true;
+            p.hit.clear();
+          }
+          if (p.back) {
+            const o = p.src;
+            const to = new THREE.Vector3(o.pos.x, o.pos.y + 1.2, o.pos.z).sub(p.pos);
+            if (to.length() < 0.9 && o.alive) {
+              alive = false;
+              break;
+            }
+            p.vel.lerp(to.normalize().multiplyScalar(p.r.speed), Math.min(1, h * 5));
+          }
+        } else p.vel.y -= p.r.grav * h;
+        const step = p.vel.clone().multiplyScalar(h);
+        const len = step.length();
+        if (len > 1e-5) {
+          const dir = step.clone().divideScalar(len);
+          const hd = w.raycast(p.pos, dir, len);
+          if (hd < len) {
+            p.pos.addScaledVector(dir, Math.max(0, hd - 0.02));
+            if (p.r.kind === 'boomerang' && !p.back) {
+              p.back = true;
+              p.hit.clear();
+              p.vel.multiplyScalar(-0.6);
+              continue;
+            }
+            this.projImpact(p, null);
+            alive = false;
+            break;
+          }
+        }
+        p.pos.add(step);
+        p.dist += len;
+        if (p.pos.y < w.terrain(p.pos.x, p.pos.z) + 0.03) {
+          this.projImpact(p, null);
+          alive = false;
+          break;
+        }
+        for (const o of this.near(p.pos.x, p.pos.z, nearBuf)) {
+          if (!o.alive || o === p.src || p.hit.has(o.id)) continue;
+          const dx = p.pos.x - o.pos.x,
+            dz = p.pos.z - o.pos.z;
+          if (dx * dx + dz * dz > 0.25) continue;
+          const ry = p.pos.y - o.pos.y;
+          if (ry < 0 || ry > o.char.height + 0.1) continue;
+          p.hit.add(o.id);
+          this.projHit(p, o);
+          if (!p.r.pierce) {
+            this.projImpact(p, o);
+            alive = false;
+            break;
+          }
+        }
+      }
+      if (alive) {
+        p.life -= dt;
+        if (p.life <= 0 || (p.r.kind !== 'boomerang' && p.dist > p.r.range * 1.5)) {
+          if (p.r.splash) this.projImpact(p, null);
+          alive = false;
+        }
+      }
+      if (!alive) {
+        this.projGroup.remove(p.obj);
+        this.projs.splice(i, 1);
+        continue;
+      }
+      // 見た目
+      const o = p.obj;
+      o.position.copy(p.pos);
+      if (p.r.proj === 'disc') o.rotation.y += dt * 18;
+      else if (p.r.proj === 'boomerang') o.rotation.y += dt * 24;
+      else if (p.r.proj === 'paper' || p.r.proj === 'balloon' || p.r.proj === 'pebble' || p.r.proj === 'bean') {
+        o.rotation.x += dt * 7;
+        o.rotation.z += dt * 5;
+      } else o.lookAt(p.pos.x + p.vel.x, p.pos.y + p.vel.y, p.pos.z + p.vel.z);
+    }
+    // エフェクト
+    for (let i = this.fxs.length - 1; i >= 0; i--) {
+      const e = this.fxs[i];
+      e.t += dt;
+      const k = e.t / e.dur;
+      if (k >= 1) {
+        this.projGroup.remove(e.obj);
+        (e.obj.material as THREE.Material).dispose();
+        this.fxs.splice(i, 1);
+        continue;
+      }
+      (e.obj.material as THREE.MeshBasicMaterial).opacity = (1 - k) * 0.7;
+    }
+    this.hitMark = Math.max(0, this.hitMark - dt);
+  }
+
+  fxGeo = new THREE.SphereGeometry(1, 14, 10);
+  addFx(pos: THREE.Vector3, color: number, size: number, grow: number, dur = 0.35) {
+    if (this.fxs.length > 120) return;
+    const m = new THREE.Mesh(this.fxGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.7, depthWrite: false }));
+    m.position.copy(pos);
+    m.scale.setScalar(size);
+    const e: Fx = { obj: m, t: 0, dur, grow };
+    m.onBeforeRender = () => m.scale.setScalar(size * (1 + (e.t / e.dur) * grow));
+    this.projGroup.add(m);
+    this.fxs.push(e);
+  }
+
+  /** 弾が敵に当たった */
+  projHit(p: Projectile, o: Fighter) {
+    const dmg = this.critRoll(p.src, o, p.dmg);
+    const hl = Math.hypot(p.vel.x, p.vel.z) || 1;
+    const knock = p.r.proj === 'disc' || p.r.proj === 'boomerang' || p.r.proj === 'pebble' ? 3 : 1.5;
+    this.hurt(o, dmg, p.src, { direct: true, knock, dir: [p.vel.x / hl, p.vel.z / hl], ranged: true });
+    if (p.r.slow) o.slowT = Math.max(o.slowT, p.r.slow);
+    if (p.src.isPlayer) {
+      this.hitMark = 0.25;
+      this.beep(1500, 0.04, 'square', 0.035);
+    }
+    this.addFx(p.pos, p.r.proj === 'water' || p.r.proj === 'balloon' ? 0x8ad8ff : 0xfff2b0, 0.08, 2.5, 0.2);
+  }
+
+  /** 弾が止まった（範囲ダメージやエフェクト） */
+  projImpact(p: Projectile, direct: Fighter | null) {
+    const r = p.r;
+    if (r.splash) {
+      this.addFx(p.pos, 0x6ac8ff, 0.3, r.splash * 2.6, 0.4);
+      for (const o of this.fighters) {
+        if (!o.alive || o === p.src || o === direct) continue;
+        const d = Math.hypot(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
+        if (d > r.splash || Math.abs(o.pos.y + 0.9 - p.pos.y) > 2.5) continue;
+        this.hurt(o, p.dmg * 0.6 * (1 - (d / r.splash) * 0.5), p.src, { direct: true, ranged: true });
+        if (r.slow) o.slowT = Math.max(o.slowT, r.slow);
+        if (p.src.isPlayer) this.hitMark = 0.25;
+      }
+      if (p.src.isPlayer || Math.hypot(this.player.pos.x - p.pos.x, this.player.pos.z - p.pos.z) < 25) this.beep(180, 0.12, 'sine', 0.05);
+    } else if (r.proj === 'paper') this.addFx(p.pos, 0xffffff, 0.06, 2.2, 0.25);
+    else if (r.proj === 'water') this.addFx(p.pos, 0x8ad8ff, 0.05, 2, 0.2);
+  }
+
+  hurt(t: Fighter, dmg: number, src: Fighter | null, o: { direct?: boolean; knock?: number; dir?: number[]; ranged?: boolean } = {}) {
     if (!t.alive || this.phase !== 'main') return;
     if (o.direct && src && !src.isPlayer && t.isPlayer) {
       // CPUからの連続攻撃でハメられないよう、被弾後は短い無敵＋ダメージ軽減
@@ -721,8 +1124,8 @@ export class Game {
       dmg *= CPU_DMG_TO_PLAYER;
       t.guardT = PLAYER_IFRAME;
     }
-    if (o.direct && src && src.isPlayer && !t.isPlayer) {
-      // プレイヤーの攻撃でCPUがひるむ（通常攻撃をキャンセル）
+    if (o.direct && src && src.isPlayer && !t.isPlayer && !o.ranged) {
+      // プレイヤーの攻撃でCPUがひるむ（通常攻撃をキャンセル。遠距離の弾ではひるまない）
       if (t.atkT > 0 && !t.atkSpecial) t.atkT = 0;
       t.ai.atkCd = Math.max(t.ai.atkCd, 0.6);
     }
@@ -951,7 +1354,7 @@ export class Game {
       f.ai.target = null;
     });
     this.camYaw = 0;
-    this.addFeed('本編開始！ 舞台は『新東京』。10分間、Tコインを集めて生き残れ！', 'info');
+    this.addFeed(this.mode === 'br100' ? '💯 100人バトル本編開始！ 舞台は『新東京』。10分間、Tコインを集めて生き残れ！' : '本編開始！ 舞台は『新東京』。10分間、Tコインを集めて生き残れ！', 'info');
     this.addFeed('⚠ 凶器を握ると即アウト。収納内の「凶器」に注意。B：ショップ', 'warn');
     this.beep(440, 0.3, 'sawtooth', 0.06);
   }
@@ -964,7 +1367,9 @@ export class Game {
   endMatch() {
     if (this.phase === 'ended') return;
     this.phase = 'ended';
-    const rank = [...this.fighters].sort((a, b) => (a.alive === b.alive ? b.coins - a.coins || b.elimAt - a.elimAt : a.alive ? -1 : 1));
+    const rank = [...this.fighters].sort((a, b) =>
+      a.alive === b.alive ? b.coins - a.coins || b.elimAt - a.elimAt : a.alive ? -1 : 1,
+    );
     this.winner = rank[0].name + `（🪙${rank[0].coins}）`;
     this.place = rank.indexOf(this.player) + 1;
     this.addFeed(`試合終了！ 優勝：${this.winner}`, 'info');
@@ -972,8 +1377,34 @@ export class Game {
   }
 
   // ====== 更新 ======
+  buildGrid() {
+    const g = this.fgrid;
+    g.clear();
+    for (const f of this.fighters) {
+      if (!f.alive) continue;
+      const k = gkey(Math.floor(f.pos.x / 4), Math.floor(f.pos.z / 4));
+      let a = g.get(k);
+      if (!a) g.set(k, (a = []));
+      a.push(f);
+    }
+  }
+  /** (x,z) の周り3×3マスにいるファイター */
+  near(x: number, z: number, out: Fighter[]) {
+    out.length = 0;
+    const ix = Math.floor(x / 4),
+      iz = Math.floor(z / 4);
+    for (let a = -1; a <= 1; a++)
+      for (let b = -1; b <= 1; b++) {
+        const l = this.fgrid.get(gkey(ix + a, iz + b));
+        if (l) for (const f of l) out.push(f);
+      }
+    return out;
+  }
+
   step(dt: number) {
     this.clock += dt;
+    this.frameNo++;
+    this.buildGrid();
     // フェーズ時間
     if (this.phase !== 'ended') {
       this.tLeft -= dt;
@@ -993,6 +1424,7 @@ export class Game {
     this.updatePickups(dt, true);
     this.world.animated.forEach((fn) => fn(this.clock, dt));
     this.updateCamera(dt);
+    updatePropLod(this.camera.position);
     // 影の追従
     const c = this.camFocus();
     this.sun.position.set(c.x + 28, c.y + 55, c.z + 18);
@@ -1056,6 +1488,8 @@ export class Game {
     this.camPitch = clamp(this.camPitch + this.mouseDY * 0.0022, -0.6, 1.2);
     this.mouseDX = this.mouseDY = 0;
     if (atkHeld) this.startAttack(p, false);
+    // 遠距離型を構えて撃っている間はカメラの向きを向く
+    if (p.atkT > 0 && this.held(p)?.def.ranged) p.yaw = this.camYaw;
     let mx = this.touchMX,
       mz = this.touchMZ;
     if (this.keys.has('KeyW')) mz += 1;
@@ -1084,7 +1518,7 @@ export class Game {
   moveFighter(f: Fighter, wx: number, wz: number, speed: number, dt: number, turn: boolean) {
     const slow = f.slowT > 0 ? 0.55 : 1;
     const water = this.world.water && this.world.water.test(f.pos.x, f.pos.z) && f.pos.y < this.world.water.y - 0.2 ? 0.6 : 1;
-    const atkSlow = f.atkT > 0 ? 0.35 : 1;
+    const atkSlow = f.atkT > 0 ? (this.held(f)?.def.ranged ? 0.8 : 0.35) : 1;
     const sp = speed * slow * water * atkSlow;
     const moving = wx !== 0 || wz !== 0;
     if (moving) {
@@ -1189,22 +1623,31 @@ export class Game {
       skill: f.skillAnim,
     };
     if (!f.alive && f.deadT > 0) f.deadT = Math.min(2, f.deadT + dt * 1.8);
-    pose(f.rig, st);
-    f.rig.root.position.copy(f.pos);
-    f.rig.root.rotation.y = f.yaw;
+    // 遠くのキャラは描画もアニメーション更新もしない（100人でも軽く）
+    let vis = true;
     if (!this.debugCam && !f.isPlayer) {
       const c = this.camera.position;
       const dx = f.pos.x - c.x,
         dz = f.pos.z - c.z;
-      f.rig.root.visible = dx * dx + dz * dz < 160 * 160;
+      vis = dx * dx + dz * dz < 160 * 160;
+      f.rig.root.visible = vis;
+    }
+    if (vis) pose(f.rig, st);
+    f.rig.root.position.copy(f.pos);
+    f.rig.root.rotation.y = f.yaw;
+    if (vis && f.rig.held) {
+      const hi = this.held(f);
+      if (hi?.def.ranged) this.aimHeld(f, f.rig.held, hi.def);
     }
     if (f.nameplate) {
-      f.nameplate.visible = f.alive && this.world.group.visible;
+      // 名札は近くの人だけ（遠くの名札は読めないうえ描画回数が増える）
+      const c = this.camera.position;
+      f.nameplate.visible = f.alive && this.world.group.visible && (f.pos.x - c.x) ** 2 + (f.pos.z - c.z) ** 2 < 45 * 45;
       this.updatePlate(f);
     }
     // 他の人と衝突(押し合い)
     if (f.alive) {
-      for (const o of this.fighters) {
+      for (const o of this.near(f.pos.x, f.pos.z, nearBuf)) {
         if (o === f || !o.alive) continue;
         const dx = o.pos.x - f.pos.x,
           dz = o.pos.z - f.pos.z;
@@ -1229,20 +1672,23 @@ export class Game {
     }
   }
 
-  combatTick(_dt: number) {
-    void _dt;
+  combatTick(dt: number) {
+    this.projTick(dt);
   }
 
   pickupTick(_dt: number) {
     void _dt;
-    for (const f of this.fighters) {
-      if (!f.alive) continue;
-      for (const p of this.pickups) {
-        if (p.taken || p.kind !== 'coin') continue;
-        if (this.clock - p.born < 1.2 && p.born > 0 && f.isPlayer && false) continue;
+    // コインごとに近くのファイターだけ調べる（100人×コイン千個でも軽い）
+    for (const p of this.pickups) {
+      if (p.taken || p.kind !== 'coin') continue;
+      for (const f of this.near(p.pos.x, p.pos.z, nearBuf)) {
+        if (!f.alive) continue;
         const dx = p.pos.x - f.pos.x,
           dz = p.pos.z - f.pos.z;
-        if (dx * dx + dz * dz < 1.7 * 1.7 && Math.abs(p.pos.y - (f.pos.y + 0.9)) < 1.8) this.pickup(f, p);
+        if (dx * dx + dz * dz < 1.7 * 1.7 && Math.abs(p.pos.y - (f.pos.y + 0.9)) < 1.8) {
+          this.pickup(f, p);
+          if (p.taken) break;
+        }
       }
     }
   }
@@ -1418,6 +1864,38 @@ export class Game {
         tz = o.pos.z;
         const d = Math.hypot(tx - f.pos.x, tz - f.pos.z);
         const aim = Math.atan2(tx - f.pos.x, tz - f.pos.z);
+        const rg = this.held(f)?.def.ranged;
+        if (rg && d > 2.2) {
+          // 遠距離型: 距離を取って撃つ
+          const want = clamp(rg.range * 0.45, 5, 13);
+          f.yaw += angDiff(f.yaw, aim) * Math.min(1, dt * 7);
+          if (d < rg.range * 0.85 && ai.atkCd <= 0 && f.atkT <= 0 && Math.abs(angDiff(f.yaw, aim)) < 0.35) {
+            const from = new THREE.Vector3(f.pos.x, f.pos.y + 1.3, f.pos.z);
+            if (this.clearLine(from, new THREE.Vector3(o.pos.x, o.pos.y + 1.0, o.pos.z))) {
+              const sp = f.spCd <= 0 && Math.random() < CPU_SPECIAL_RATE;
+              this.startAttack(f, sp);
+              ai.atkCd = rg.rate + CPU_RANGED_CD[0] + Math.random() * CPU_RANGED_CD[1];
+            } else ai.atkCd = 0.3;
+          }
+          if (d > 48) ai.mode = 'wander';
+          const ux = (tx - f.pos.x) / (d || 1),
+            uz = (tz - f.pos.z) / (d || 1);
+          if (d > want + 3) {
+            speed = CPU_CHASE_SPEED;
+            ai.tx = tx;
+            ai.tz = tz;
+          } else if (d < want - 3) {
+            speed = CPU_CHASE_SPEED * 0.7;
+            ai.tx = f.pos.x - ux * 4;
+            ai.tz = f.pos.z - uz * 4;
+          } else {
+            // 横に動いて的をしぼらせない
+            if (Math.random() < dt * 0.5) ai.sideDir = -ai.sideDir || 1;
+            speed = 3;
+            ai.tx = f.pos.x - uz * 4 * (ai.sideDir || 1);
+            ai.tz = f.pos.z + ux * 4 * (ai.sideDir || 1);
+          }
+        } else {
         if (d < 2.6) {
           f.yaw += angDiff(f.yaw, aim) * Math.min(1, dt * 7);
           // 相手の方を向ききってから攻撃
@@ -1432,6 +1910,7 @@ export class Game {
         speed = d < 2.2 ? 0 : CPU_CHASE_SPEED;
         ai.tx = tx;
         ai.tz = tz;
+        }
       } else if (ai.mode === 'fight') ai.mode = 'wander';
       if (ai.mode === 'loot') {
         const p = this.nearestPickupItem(f, 2.4);
@@ -1465,7 +1944,8 @@ export class Game {
       dz /= l;
     }
     // 前方に壁があるかチェック → 迂回
-    if (speed > 0 && f.onGround) {
+    // （重いので各CPUは3フレームに1回だけ調べる）
+    if (speed > 0 && f.onGround && (this.frameNo + f.id) % 3 === 0) {
       const from = new THREE.Vector3(f.pos.x, f.pos.y + 0.9, f.pos.z);
       const hit = w.raycast(from, new THREE.Vector3(dx, 0, dz), 1.4);
       if (hit < 1.4 && ai.sidestep <= 0) {
@@ -1713,7 +2193,10 @@ export class Game {
       maxHp: p.maxHp,
       coins: p.coins,
       slotMax: p.slotMax,
-      inv: p.inv.map((i) => ({ name: i.def.name, attr: i.def.attr, type: i.def.type, dur: i.dur, maxDur: i.def.maxDur, atk: i.def.atk, special: i.def.special.name, heal: i.def.heal || 0, model: i.def.model, color: i.def.color })),
+      inv: p.inv.map((i) => ({ name: i.def.name, attr: i.def.attr, type: i.def.type, dur: i.dur, maxDur: i.def.maxDur, atk: i.def.atk, special: i.def.special.name, heal: i.def.heal || 0, model: i.def.model, color: i.def.color, ranged: !!i.def.ranged })),
+      mode: this.mode,
+      ranged: !!sp?.def.ranged,
+      hitMark: this.hitMark,
       eq: p.eq,
       skillName: act.name,
       skillState,
@@ -1744,7 +2227,7 @@ export class Game {
     });
   }
   emptyHud(): HudState {
-    return { phase: 'prep', timeLeft: 0, hp: 100, maxHp: 100, coins: 0, slotMax: 10, inv: [], eq: -1, skillName: '', skillState: '', skillReady: false, skillFrac: 0, spFrac: 0, toggle: false, alive: true, aliveCount: 0, total: 0, ranking: [], feed: [], prompt: '', hurt: 0, specName: '', spectating: '', freeCam: false, px: 0, pz: 0, yaw: 0, dots: [], shop: [], winner: '', place: 0, inWater: false, locked: false, loading: '' };
+    return { phase: 'prep', timeLeft: 0, hp: 100, maxHp: 100, coins: 0, slotMax: 10, inv: [], eq: -1, skillName: '', skillState: '', skillReady: false, skillFrac: 0, spFrac: 0, toggle: false, alive: true, aliveCount: 0, total: 0, ranking: [], feed: [], prompt: '', hurt: 0, specName: '', spectating: '', freeCam: false, px: 0, pz: 0, yaw: 0, dots: [], shop: [], winner: '', place: 0, inWater: false, locked: false, loading: '', mode: this.mode, ranged: false, hitMark: 0 };
   }
 
   dispose() {

@@ -5,6 +5,15 @@ import { itemTemplate } from './game/props';
 import { makeSkyEnv } from './game/textures';
 import { getCollection, onCollectionChange } from './game/collection';
 
+const RANGED_DESC: Record<string, string> = {
+  shot: 'まっすぐ飛ぶ弾を撃つ。',
+  throw: '投げると遠くまで飛び、敵を貫通する。',
+  lob: '山なりに投げる。障害物の向こうにも届く。',
+  spread: '豆を扇状にばらまく散弾。近距離ほど強い。',
+  boomerang: '投げると戻ってくる。行きと帰りの両方で当たる。',
+  stream: '水を連射する。当たった敵の足が少し遅くなる。',
+};
+
 const ATTR_CLS: Record<string, string> = { 硬: 'bg-slate-500 text-white', 柔: 'bg-pink-500 text-white', 液: 'bg-cyan-500 text-white' };
 const TABS = [
   { id: 'items', label: '日用品', list: ITEMS },
@@ -188,7 +197,7 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<TabId>('items');
   const [q, setQ] = useState('');
   const [attr, setAttr] = useState<'' | '硬' | '柔' | '液'>('');
-  const [filter, setFilter] = useState<'all' | 'got' | 'missing' | 'new'>('all');
+  const [filter, setFilter] = useState<'all' | 'got' | 'missing' | 'new' | 'ranged'>('all');
   const [sel, setSel] = useState<ItemDef | null>(null);
   const [, setVer] = useState(0);
   useEffect(() => onCollectionChange(() => setVer((v) => v + 1)), []);
@@ -210,6 +219,7 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
         if (filter === 'got' && !got.has(d.id)) return false;
         if (filter === 'missing' && got.has(d.id)) return false;
         if (filter === 'new' && !d.isNew) return false;
+        if (filter === 'ranged' && !d.ranged) return false;
         return true;
       }),
     // got はミュータブルな Set なので、件数を依存にして再計算させる
@@ -263,7 +273,7 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
                 ['all', 'すべて'],
                 ['got', '獲得済み'],
                 ['missing', '未獲得'],
-                ...(tab === 'items' ? [['new', '🆕 新日用品']] : []),
+                ...(tab === 'items' ? [['new', '🆕 新日用品'], ['ranged', '🎯 遠距離']] : []),
               ] as [typeof filter, string][]
             ).map(([id, label]) => (
               <button key={id} onClick={() => setFilter(id)} className={`px-2.5 py-1 ${filter === id ? 'bg-sky-500 font-bold text-white' : 'hover:bg-white/10'}`}>
@@ -298,6 +308,7 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
                     <div className="mt-0.5 text-[10px] text-slate-500">No.{String(d.id).padStart(3, '0')}</div>
                     <div className={`line-clamp-2 text-[11px] font-bold leading-tight sm:text-xs ${has ? 'text-white' : 'text-slate-500'}`}>{d.name}</div>
                     {d.isNew && <span className="absolute left-1 top-1 rounded bg-rose-500 px-1 text-[9px] font-black">NEW</span>}
+                    {d.ranged && <span className="absolute bottom-9 right-1 rounded bg-sky-600 px-1 text-[9px] font-black">🎯</span>}
                     {has && <span className={`absolute right-1 top-1 rounded px-1 text-[9px] ${d.heal ? 'bg-emerald-600' : ATTR_CLS[d.attr]}`}>{d.heal ? '回' : d.attr}</span>}
                   </button>
                 );
@@ -337,9 +348,22 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
                           <span className={`rounded px-1.5 text-xs ${ATTR_CLS[sel.attr]}`}>{sel.attr}</span>
                           <span className="rounded bg-white/10 px-1.5 text-xs">{sel.type}</span>
                           {sel.weapon && <span className="rounded bg-red-700 px-1.5 text-xs">握ると即アウト</span>}
+                          {sel.ranged && <span className="rounded bg-sky-600 px-1.5 text-xs">🎯 遠距離</span>}
                         </div>
-                        <Stat label="攻撃" v={sel.atk} max={60} color="#f97316" />
-                        <Stat label="耐久" v={sel.maxDur} max={100} color="#38bdf8" />
+                        {sel.ranged && (
+                          <div className="rounded-lg bg-sky-900/30 p-2 text-xs leading-relaxed">
+                            {RANGED_DESC[sel.ranged.kind]}
+                            <br />
+                            射程 <b className="text-sky-300">{sel.ranged.range}m</b> ／ 連射間隔 <b className="text-sky-300">{sel.ranged.rate}秒</b>
+                            {sel.ranged.pellets ? ` ／ ${sel.ranged.pellets}粒同時` : ''}
+                            {sel.ranged.splash ? ` ／ 着弾範囲 ${sel.ranged.splash}m` : ''}
+                            {sel.ranged.pierce ? ' ／ 貫通' : ''}
+                            <br />
+                            <span className="text-slate-400">攻撃＝1発の威力、耐久＝弾数</span>
+                          </div>
+                        )}
+                        <Stat label={sel.ranged ? '攻撃(1発)' : '攻撃'} v={sel.atk} max={60} color="#f97316" />
+                        <Stat label={sel.ranged ? '弾数' : '耐久'} v={sel.maxDur} max={100} color="#38bdf8" />
                         <Stat label="大きさ" v={Math.round(sel.scale * 100)} max={220} color="#a3e635" suffix="%" />
                         <div className="rounded-lg bg-sky-900/30 p-2 text-xs">
                           必殺技：<b className="text-sky-300">{sel.special.name}</b>
@@ -372,7 +396,7 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
 function Stat({ label, v, max, color, suffix = '' }: { label: string; v: number; max: number; color: string; suffix?: string }) {
   return (
     <div className="flex items-center gap-2 text-xs">
-      <span className="w-12 text-slate-300">{label}</span>
+      <span className="w-16 text-slate-300">{label}</span>
       <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/10">
         <div className="h-full rounded-full" style={{ width: `${Math.min(100, (v / max) * 100)}%`, background: color }} />
       </div>

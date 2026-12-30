@@ -3,6 +3,7 @@ import { Builder } from './builder';
 import { solid, fabricMat, labelMat, tmat } from './textures';
 import type { ItemDef } from './data';
 import { MODELS2 } from './props2';
+import { MODELS3 } from './props3';
 import { getItemAsset } from './assets';
 
 type Fn = (b: Builder, c: number) => number; // 戻り値 = 握り位置(Y)
@@ -974,6 +975,8 @@ const MODELS: Record<string, Fn> = {
 };
 // 新日用品40種のモデルを統合
 Object.assign(MODELS, MODELS2);
+// 遠距離型日用品のモデルを統合
+Object.assign(MODELS, MODELS3);
 // 欠けているモデルのフォールバック
 for (const k of ['pole']) if (!MODELS[k]) MODELS[k] = MODELS.broom;
 

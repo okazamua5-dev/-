@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Game, HudState } from './game/engine';
-import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS } from './game/data';
+import { Game, HudState, type GameMode } from './game/engine';
+import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS, BR_PLAYERS, RANGED_ITEM_COUNT } from './game/data';
 import MobileControls from './MobileControls';
 import ItemDex from './ItemDex';
 import { getCollection } from './game/collection';
@@ -11,6 +11,7 @@ const EMOJI: Record<string, string> = {
   broom: '🧹', mop: '🧽', plunger: '🪠', bucket: '🪣', dustpan: '🗑️', duster: '🪶', spray: '🧴', detergent: '🧴', spraycan: '💨', sponge: '🧽', glove: '🧤', tissuebox: '🧻', toiletroll: '🧻', towel: '🧺', hanger: '🪝',
   shovel: '⛏️', rake: '🌾', hose: '🚿', wateringcan: '🚿', pump: '🛞', paintcan: '🎨', extinguisher: '🧯', flashlight: '🔦', battery: '🔋', stool: '🪑', umbrella: '☂️', clock: '⏰', vase: '🏺', pillow: '🛏️', cushion: '🟪', plush: '🧸',
   slipper: '🩴', boot: '🥾', fan: '🌀', dryer: '💇', iron: '👔', remote: '📺', book: '📕', magazine: '📰', lamp: '💡', trashcan: '🗑️', pole: '📏', beater: '🪭', racket: '🏸', ring: '🛟', beachball: '🏐', dumbbell: '🏋️', kettlebell: '🏋️',
+  rubberband: '🔫', slingshot: '🪀', blaster: '🔫', beans: '🫘', frisbee: '🥏', boomerang: '🪃', paperball: '🧻', balloon: '🎈',
   yogamat: '🧘', watergun: '🔫', ricebag: '🌾', jug: '🛢️', ketchup: '🍅', cushionbat: '📜',
   knife: '🔪', cutter: '🗡️', scissors: '✂️', hammer: '🔨', sledge: '🔨', saw: '🪚', bat: '⚾', machete: '🔪', axe: '🪓', crowbar: '🔧', wrench: '🔧', screwdriver: '🪛', pick: '⛏️',
   whisk: '🥄', tongs: '🥢', grater: '🧀', colander: '🥣', toaster: '🍞', blender: '🥤', ekettle: '🫖', dripper: '☕', container: '🍱', soy: '🍶', peeler: '🥕', shaker: '🧂',
@@ -103,6 +104,7 @@ export default function App() {
     const v = Number(localStorage.getItem('tissue.players'));
     return v >= MIN_PLAYERS && v <= MAX_PLAYERS ? v : DEFAULT_PLAYERS;
   });
+  const [mode, setMode] = useState<GameMode>(() => (localStorage.getItem('tissue.mode') === 'br100' ? 'br100' : 'normal'));
   const [kbMode, setKbMode] = useState(false);
   const [mobile, setMobile] = useState(() => window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768);
   const shopRef = useRef(false);
@@ -115,14 +117,22 @@ export default function App() {
     setScreen('play');
     setTimeout(async () => {
       const cv = canvasRef.current!;
-      const g = new Game(cv, sel, (h) => setHud(h), players);
+      const g = new Game(cv, sel, (h) => setHud(h), players, mode);
       g.autoSkipPrep = skipPrep;
       gameRef.current = g;
       (window as unknown as { __game?: Game }).__game = g;
       (g as unknown as { __defs: unknown }).__defs = { ITEMS, WEAPONS, HEALS };
       await g.init();
     }, 50);
-  }, [sel, players, skipPrep]);
+  }, [sel, players, skipPrep, mode]);
+  const changeMode = (m: GameMode) => {
+    setMode(m);
+    try {
+      localStorage.setItem('tissue.mode', m);
+    } catch {
+      /* ignore */
+    }
+  };
 
   const changePlayers = (n: number) => {
     const v = Math.max(MIN_PLAYERS, Math.min(MAX_PLAYERS, Math.round(n)));
@@ -325,41 +335,73 @@ export default function App() {
                 <span className="block text-xs text-slate-300">
                   獲得 {ITEMS.filter((i) => getCollection().has(i.id)).length} / {ITEMS.length} 種（凶器 {WEAPONS.length} ・ 回復 {HEALS.length} 種も収録）
                 </span>
+                <span className="block text-[11px] text-sky-300">🎯 新登場：撃てる・投げられる遠距離型日用品 {RANGED_ITEM_COUNT}種（＋水鉄砲）</span>
               </span>
               <span className="ml-2 text-amber-300 transition group-hover:translate-x-1">▶</span>
             </button>
           </div>
           {showDex && <ItemDex onClose={() => setShowDex(false)} />}
-          <div className="mx-auto mt-5 max-w-xl rounded-xl bg-white/5 p-3 sm:p-4">
-            <div className="flex items-center justify-between text-sm">
-              <span className="font-bold text-amber-300">参加人数</span>
-              <span className="text-lg font-black">
-                {players}人 <span className="text-xs font-normal text-slate-400">（あなた＋CPU {players - 1}人）</span>
-              </span>
-            </div>
-            <div className="mt-2 flex items-center gap-2">
-              <button className="h-8 w-8 rounded-full bg-white/10 font-black hover:bg-white/20" onClick={() => changePlayers(players - 1)} aria-label="人数を減らす">
-                −
+          {/* モード選択 */}
+          <div className="mx-auto mt-5 grid max-w-xl grid-cols-2 gap-2 sm:gap-3">
+            {(
+              [
+                ['normal', '⚔️ 通常バトル', `${MIN_PLAYERS}〜${MAX_PLAYERS}人・準備フェーズあり`],
+                ['br100', '💯 100人バトル', '100人で戦う大人数モード'],
+              ] as [GameMode, string, string][]
+            ).map(([id, label, desc]) => (
+              <button
+                key={id}
+                onClick={() => changeMode(id)}
+                className={`rounded-xl border-2 p-2.5 text-left transition sm:p-3 ${mode === id ? (id === 'br100' ? 'border-sky-400 bg-sky-500/20 shadow-lg shadow-sky-500/20' : 'border-amber-400 bg-amber-400/15 shadow-lg shadow-amber-500/20') : 'border-white/10 bg-white/5 hover:bg-white/10'}`}
+              >
+                <div className="text-base font-black sm:text-lg">{label}</div>
+                <div className="text-[11px] text-slate-300 sm:text-xs">{desc}</div>
               </button>
-              <input type="range" min={MIN_PLAYERS} max={MAX_PLAYERS} value={players} onChange={(e) => changePlayers(Number(e.target.value))} className="flex-1 accent-amber-400" aria-label="参加人数" />
-              <button className="h-8 w-8 rounded-full bg-white/10 font-black hover:bg-white/20" onClick={() => changePlayers(players + 1)} aria-label="人数を増やす">
-                ＋
-              </button>
-            </div>
-            <div className="mt-2 flex flex-wrap justify-center gap-1.5">
-              {[8, 16, 24, 32, 50].map((n) => (
-                <button key={n} onClick={() => changePlayers(n)} className={`rounded-full px-3 py-0.5 text-xs ${players === n ? 'bg-amber-400 font-bold text-slate-900' : 'bg-white/10 hover:bg-white/20'}`}>
-                  {n}人
-                </button>
-              ))}
-            </div>
-            {players > 24 && <div className="mt-2 text-center text-[11px] text-slate-400">※人数が多いと端末によっては動作が重くなります</div>}
+            ))}
           </div>
+          {mode === 'normal' ? (
+          <div className="mx-auto mt-5 max-w-xl rounded-xl bg-white/5 p-3 sm:p-4">
+              <div className="flex items-center justify-between text-sm">
+                <span className="font-bold text-amber-300">参加人数</span>
+                <span className="text-lg font-black">
+                  {players}人 <span className="text-xs font-normal text-slate-400">（あなた＋CPU {players - 1}人）</span>
+                </span>
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <button className="h-8 w-8 rounded-full bg-white/10 font-black hover:bg-white/20" onClick={() => changePlayers(players - 1)} aria-label="人数を減らす">
+                  −
+                </button>
+                <input type="range" min={MIN_PLAYERS} max={MAX_PLAYERS} value={players} onChange={(e) => changePlayers(Number(e.target.value))} className="flex-1 accent-amber-400" aria-label="参加人数" />
+                <button className="h-8 w-8 rounded-full bg-white/10 font-black hover:bg-white/20" onClick={() => changePlayers(players + 1)} aria-label="人数を増やす">
+                  ＋
+                </button>
+              </div>
+              <div className="mt-2 flex flex-wrap justify-center gap-1.5">
+                {[8, 16, 24, 32, 50].map((n) => (
+                  <button key={n} onClick={() => changePlayers(n)} className={`rounded-full px-3 py-0.5 text-xs ${players === n ? 'bg-amber-400 font-bold text-slate-900' : 'bg-white/10 hover:bg-white/20'}`}>
+                    {n}人
+                  </button>
+                ))}
+              </div>
+              {players > 24 && <div className="mt-2 text-center text-[11px] text-slate-400">※人数が多いと端末によっては動作が重くなります</div>}
+            </div>
+          ) : (
+            <div className="mx-auto mt-3 max-w-xl rounded-xl border border-sky-400/30 bg-sky-950/40 p-3 text-sm leading-relaxed sm:p-4">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-sky-300">100人バトル</span>
+                <span className="text-lg font-black">
+                  {BR_PLAYERS}人 <span className="text-xs font-normal text-slate-400">（あなた＋CPU {BR_PLAYERS - 1}人）</span>
+                </span>
+              </div>
+              <div className="mt-1 text-xs text-slate-300">ルールは通常バトルと同じで、参加人数だけ100人になります。</div>
+              <div className="mt-1.5 text-center text-[11px] text-slate-400">※端末によっては動作が重くなります</div>
+            </div>
+          )}
           <div className="mt-5 text-center">
             <button onClick={start} className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-10 py-3 text-lg font-black text-slate-900 shadow-xl shadow-orange-500/40 transition hover:scale-105 sm:px-14 sm:text-xl">
               ゲーム開始
             </button>
-            <div className="mt-2 text-xs text-slate-400">プレイヤー＋CPU {players - 1}人 ／ 安置収縮なし・全域が戦場</div>
+            <div className="mt-2 text-xs text-slate-400">プレイヤー＋CPU {(mode === 'br100' ? BR_PLAYERS : players) - 1}人 ／ 安置収縮なし・全域が戦場</div>
             <label className="mx-auto mt-3 flex w-fit cursor-pointer items-center gap-2 rounded-full bg-white/5 px-4 py-1.5 text-sm hover:bg-white/10">
               <input
                 type="checkbox"
@@ -403,11 +445,25 @@ export default function App() {
           <div className="pointer-events-none absolute inset-0" style={{ boxShadow: `inset 0 0 ${80 + h.hurt * 120}px rgba(255,0,0,${h.hurt * 0.8})` }} />
           {h.inWater && <div className="pointer-events-none absolute inset-0 bg-cyan-500/20" />}
           {/* クロスヘア */}
-          {h.alive && h.phase !== 'ended' && <div className="pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 shadow" />}
+          {h.alive && h.phase !== 'ended' && !h.ranged && <div className="pointer-events-none absolute left-1/2 top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 shadow" />}
+          {h.alive && h.phase !== 'ended' && h.ranged && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 h-8 w-8 -translate-x-1/2 -translate-y-1/2">
+              <div className="absolute inset-1.5 rounded-full border-2 border-white/80 shadow" />
+              <div className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white" />
+              {(['top-0 left-1/2 h-1.5 w-0.5 -translate-x-1/2', 'bottom-0 left-1/2 h-1.5 w-0.5 -translate-x-1/2', 'left-0 top-1/2 h-0.5 w-1.5 -translate-y-1/2', 'right-0 top-1/2 h-0.5 w-1.5 -translate-y-1/2'] as const).map((c) => (
+                <div key={c} className={`absolute bg-white/90 ${c}`} />
+              ))}
+            </div>
+          )}
+          {h.hitMark > 0 && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-3xl font-black text-red-400" style={{ opacity: h.hitMark * 4, textShadow: '0 0 6px #000' }}>
+              ✕
+            </div>
+          )}
           {/* 上部: 時間 */}
           <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 text-center">
             <div className="rounded-xl bg-black/55 px-3 py-1 backdrop-blur sm:px-5">
-              <div className="text-[11px] tracking-widest text-amber-300">{h.phase === 'prep' ? '準備フェーズ：ホームセンター' : h.phase === 'main' ? '本編：新東京' : '試合終了'}</div>
+              <div className="text-[11px] tracking-widest text-amber-300">{h.phase === 'prep' ? '準備フェーズ：ホームセンター' : h.phase === 'main' ? (h.mode === 'br100' ? '💯 100人バトル：新東京' : '本編：新東京') : '試合終了'}</div>
               <div className="text-2xl font-black tabular-nums sm:text-3xl">{fmt(h.timeLeft)}</div>
               <div className="text-[11px] text-slate-300">生存 {h.aliveCount}/{h.total}</div>
             </div>
@@ -495,7 +551,7 @@ export default function App() {
                 <button
                   key={i}
                   onClick={() => game && pl && game.equip(pl, h.eq === i ? -1 : i)}
-                  title={it ? `${it.name}\n${it.attr}／${it.type}\n攻撃${it.atk} 耐久${it.dur}/${it.maxDur}\n必殺：${it.special}` : '空き枠'}
+                  title={it ? `${it.name}${it.ranged ? '（遠距離）' : ''}\n${it.attr}／${it.type}\n攻撃${it.atk} ${it.ranged ? '弾数' : '耐久'}${it.dur}/${it.maxDur}\n必殺：${it.special}` : '空き枠'}
                   className={`relative h-11 w-11 shrink-0 rounded-lg border-2 text-center sm:h-14 sm:w-14 ${h.eq === i ? 'border-amber-400 bg-amber-400/25' : 'border-white/20 bg-white/10'}`}
                 >
                   <span className="absolute left-1 top-0 text-[10px] text-slate-300">{(i + 1) % 10}</span>
@@ -506,6 +562,7 @@ export default function App() {
                         <div className="h-full" style={{ width: `${(it.dur / it.maxDur) * 100}%`, background: hex(it.color) }} />
                       </div>
                       {!it.heal && <span className={`absolute right-0.5 top-0.5 rounded px-0.5 text-[9px] ${ATTR_CLS[it.attr]}`}>{it.attr}</span>}
+                      {it.ranged && <span className="absolute bottom-1.5 right-0.5 text-[10px]">🎯</span>}
                     </>
                   )}
                 </button>
@@ -558,7 +615,7 @@ export default function App() {
                           <div className="font-bold">
                             {i + 1}. {it.name} {!it.heal && <span className={`ml-1 rounded px-1 text-xs ${ATTR_CLS[it.attr]}`}>{it.attr}</span>}
                           </div>
-                          <div className="text-xs text-slate-300">{it.heal ? `回復 +${it.heal}` : `${it.type} ／ 攻撃${it.atk} ／ 耐久${it.dur}/${it.maxDur}`}</div>
+                          <div className="text-xs text-slate-300">{it.heal ? `回復 +${it.heal}` : it.ranged ? `🎯 遠距離 ／ 1発${it.atk} ／ 弾数${it.dur}/${it.maxDur}` : `${it.type} ／ 攻撃${it.atk} ／ 耐久${it.dur}/${it.maxDur}`}</div>
                           {!it.heal && <div className="text-xs text-sky-300">必殺技：{it.special}</div>}
                         </div>
                       </div>

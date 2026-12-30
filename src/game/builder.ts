@@ -186,6 +186,20 @@ interface BoxOpt {
   ry?: number;
 }
 
+const batchMats = new Map<string, THREE.MeshStandardMaterial>();
+/** テクスチャなし・不透明・発光なしの標準マテリアルなら、色だけ違うものは1つにまとめられる */
+function batchKey(m: THREE.Material): string | null {
+  const s = m as THREE.MeshStandardMaterial;
+  if (s.type !== 'MeshStandardMaterial' && s.type !== 'MeshPhysicalMaterial') return null;
+  if (s.type === 'MeshPhysicalMaterial') return null;
+  if (s.map || s.normalMap || s.roughnessMap || s.metalnessMap || s.bumpMap || s.emissiveMap || s.alphaMap || s.aoMap || s.lightMap || s.envMap) return null;
+  if (s.transparent || s.vertexColors || s.alphaTest > 0 || s.wireframe) return null;
+  if (s.emissive && (s.emissive.r > 0 || s.emissive.g > 0 || s.emissive.b > 0)) return null;
+  if (s.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return null;
+  if (s.polygonOffset) return null;
+  return `${s.roughness.toFixed(2)}|${s.metalness.toFixed(2)}|${s.side}|${s.flatShading ? 1 : 0}|${s.envMapIntensity}`;
+}
+
 /** 同一マテリアルのジオメトリを統合して描画負荷を抑えるビルダー */
 export class Builder {
   geos = new Map<THREE.Material, THREE.BufferGeometry[]>();
@@ -287,6 +301,8 @@ export class Builder {
 
   build(castShadow = true, receive = true): THREE.Group {
     const grp = new THREE.Group();
+    // ワールド用（街・ホームセンター）は単色マテリアルを頂点カラーでまとめ、描画回数を減らす
+    if (this.world) this.batchSolidColors();
     for (const [mat, list] of this.geos) {
       if (!list.length) continue;
       const merged = mergeGeometries(list, false);
@@ -301,5 +317,36 @@ export class Builder {
     }
     this.geos.clear();
     return grp;
+  }
+
+  /** 単色マテリアルのジオメトリに色を頂点カラーとして焼き込み、共通マテリアルへ移す */
+  batchSolidColors() {
+    const moved = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    for (const [mat, list] of this.geos) {
+      const k = batchKey(mat);
+      if (!k) continue;
+      let bm = batchMats.get(k);
+      if (!bm) {
+        const s = mat as THREE.MeshStandardMaterial;
+        bm = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: s.roughness, metalness: s.metalness, side: s.side, flatShading: s.flatShading, envMapIntensity: s.envMapIntensity });
+        batchMats.set(k, bm);
+      }
+      const c = (mat as THREE.MeshStandardMaterial).color;
+      for (const g of list) {
+        const n = g.attributes.position.count;
+        const arr = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          arr[i * 3] = c.r;
+          arr[i * 3 + 1] = c.g;
+          arr[i * 3 + 2] = c.b;
+        }
+        g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+      }
+      let a = moved.get(bm);
+      if (!a) moved.set(bm, (a = []));
+      a.push(...list);
+      this.geos.delete(mat);
+    }
+    for (const [bm, list] of moved) this.geos.set(bm, list);
   }
 }

@@ -2,7 +2,36 @@ import { RNG } from './util';
 
 export type Attr = '硬' | '柔' | '液';
 export type ItemType = '消耗型' | '一発型' | '強固型';
-export type SpecialKind = 'smash' | 'combo' | 'splash';
+export type SpecialKind = 'smash' | 'combo' | 'splash' | 'barrage';
+
+/** 遠距離型の弾の見た目 */
+export type ProjKind = 'band' | 'pebble' | 'dart' | 'bean' | 'disc' | 'boomerang' | 'paper' | 'balloon' | 'water';
+/** 遠距離型日用品の性能 */
+export interface RangedDef {
+  /** shot=まっすぐ撃つ / throw=投げる / lob=山なりに投げる / spread=散弾 / boomerang=戻ってくる / stream=水流 */
+  kind: 'shot' | 'throw' | 'lob' | 'spread' | 'boomerang' | 'stream';
+  proj: ProjKind;
+  /** 弾速 (m/s) */
+  speed: number;
+  /** 射程 (m) */
+  range: number;
+  /** 重力 (m/s²) */
+  grav: number;
+  /** 1発の間隔 (秒) */
+  rate: number;
+  /** 近接基準の攻撃力に掛ける倍率 */
+  dmgK: number;
+  /** 弾数（耐久）に掛ける倍率 */
+  ammo: number;
+  pellets?: number;
+  spread?: number;
+  /** 着弾時の範囲ダメージ半径 */
+  splash?: number;
+  /** 命中時の鈍足秒数 */
+  slow?: number;
+  /** 貫通する */
+  pierce?: boolean;
+}
 
 export interface ItemDef {
   id: number;
@@ -23,6 +52,8 @@ export interface ItemDef {
   group?: string;
   /** 今回追加した新日用品 */
   isNew?: boolean;
+  /** 遠距離型（弾を撃つ・投げる） */
+  ranged?: RangedDef;
 }
 
 type V = [string, number, number?, Attr?, ('消' | '一' | '強')?];
@@ -148,6 +179,42 @@ const NEW_GROUPS: G[] = [
   ['cone', 'カラーコーン', '柔', '強', '強', [['カラーコーン', 0xe8601c], ['黄色いコーン', 0xf0c820], ['ミニコーン', 0xe8601c, 0.55, '柔', '消'], ['青いコーン', 0x3a68c8], ['大きなコーン', 0xe8601c, 1.35]]],
 ];
 
+// ===== 遠距離型日用品（8種類 × 5バリエーション = 40個） =====
+const RANGED_GROUPS: G[] = [
+  ['rubberband', '輪ゴム鉄砲', '硬', '消', '消', [['割り箸鉄砲', 0xe0c48a], ['輪ゴムピストル', 0xd8382c], ['連発輪ゴム銃', 0x2a2a30, 1.1], ['木製ゴム銃', 0xc8a060, 1.25, '硬', '強'], ['ミニ輪ゴム鉄砲', 0x3a9ad8, 0.7]]],
+  ['slingshot', 'ゴムパチンコ', '硬', '消', '消', [['木のパチンコ', 0xc8a060], ['Y字パチンコ', 0xe8603a], ['スリングショット', 0x1c1c20, 1.1, '硬', '強'], ['枝のパチンコ', 0x9a6a3c, 0.9], ['ミニパチンコ', 0x58b85a, 0.7]]],
+  ['blaster', 'スポンジ弾ブラスター', '柔', '消', '消', [['オレンジブラスター', 0xe8903a], ['青いブラスター', 0x2a6ad8], ['連射ブラスター', 0x5a3a8a, 1.1], ['ミニブラスター', 0x58b85a, 0.7], ['大型ブラスター', 0xd8382c, 1.3, '柔', '強']]],
+  ['beans', '節分の豆', '柔', '消', '消', [['枡入り豆', 0xd8b070], ['福豆パック', 0xd83a2a], ['大豆の袋', 0xe8d8a0], ['落花生', 0xb08a58], ['金の枡', 0xd8a820, 1, '硬', '強']]],
+  ['frisbee', 'フリスビー', '硬', '消', '消', [['赤いフリスビー', 0xd8382c], ['光るフリスビー', 0x58e8a0], ['犬用フリスビー', 0xe8603a, 1, '柔'], ['紙皿', 0xf4f4f0, 1, '柔', '一'], ['大型ディスク', 0x3a68c8, 1.1, '硬', '強']]],
+  ['boomerang', 'ブーメラン', '硬', '強', '強', [['木のブーメラン', 0xc8a060], ['カラフルブーメラン', 0xe8a020], ['十字ブーメラン', 0x3a68c8], ['紙ブーメラン', 0xf4f4f0, 1, '柔', '消'], ['大型ブーメラン', 0x7a4a2a, 1.1]]],
+  ['paperball', '丸めた紙', '柔', '消', '消', [['丸めたティッシュ', 0xf8f8f6], ['丸めた新聞紙', 0xd8d4c8], ['丸めたチラシ', 0xf0c040], ['紙くずボール', 0xf8f8f6, 1.5, '柔', '強'], ['丸めたアルミホイル', 0xc8ccd0, 0.8, '硬']]],
+  ['balloon', '水風船', '液', '消', '消', [['赤い水風船', 0xe8402a], ['青い水風船', 0x3a9ad8], ['黄色い水風船', 0xf0d020], ['ヨーヨー水風船', 0xf080b0], ['特大水風船', 0x58c8a8, 1.6, '液', '強']]],
+];
+
+/** 遠距離型の性能（モデル名ごと）。水鉄砲も遠距離型になる */
+export const RANGED: Record<string, RangedDef> = {
+  rubberband: { kind: 'shot', proj: 'band', speed: 44, range: 32, grav: 3, rate: 0.5, dmgK: 0.6, ammo: 1.6 },
+  slingshot: { kind: 'shot', proj: 'pebble', speed: 36, range: 36, grav: 9, rate: 0.75, dmgK: 0.85, ammo: 1.3 },
+  blaster: { kind: 'shot', proj: 'dart', speed: 30, range: 28, grav: 4, rate: 0.34, dmgK: 0.42, ammo: 2 },
+  beans: { kind: 'spread', proj: 'bean', speed: 26, range: 15, grav: 6, rate: 0.7, dmgK: 0.3, ammo: 1.2, pellets: 6, spread: 0.09 },
+  frisbee: { kind: 'throw', proj: 'disc', speed: 22, range: 30, grav: 0.6, rate: 0.85, dmgK: 0.9, ammo: 1, pierce: true },
+  boomerang: { kind: 'boomerang', proj: 'boomerang', speed: 21, range: 17, grav: 0, rate: 1.0, dmgK: 1.0, ammo: 1, pierce: true },
+  paperball: { kind: 'lob', proj: 'paper', speed: 21, range: 24, grav: 9, rate: 0.45, dmgK: 0.45, ammo: 1.5 },
+  balloon: { kind: 'lob', proj: 'balloon', speed: 19, range: 24, grav: 10, rate: 0.8, dmgK: 0.7, ammo: 0.6, splash: 3, slow: 1.5 },
+  watergun: { kind: 'stream', proj: 'water', speed: 28, range: 17, grav: 5, rate: 0.24, dmgK: 0.32, ammo: 2.5, slow: 0.5 },
+};
+const RANGED_SP = ['乱れ撃ち', '一斉発射', 'フルバースト', '五連弾', '嵐', '大盤振る舞い'];
+/** 遠距離型の性能を反映（攻撃力と弾数を調整し、必殺技を扇状の一斉発射にする） */
+function applyRanged(d: ItemDef, rng: RNG) {
+  const r = RANGED[d.model];
+  if (!r) return d;
+  d.ranged = r;
+  d.atk = Math.max(2, Math.round(d.atk * r.dmgK));
+  d.maxDur = Math.max(1, Math.round(d.maxDur * r.ammo));
+  d.special = { name: `${d.group ?? d.name}${rng.pick(RANGED_SP)}`, kind: 'barrage', power: +rng.range(1.3, 1.8).toFixed(2) };
+  return d;
+}
+
 const ATTR_SUF: Record<Attr, { kind: SpecialKind; names: string[] }> = {
   硬: { kind: 'smash', names: ['大激突', 'メガスマッシュ', '破砕撃', '鉄槌落とし', '超衝撃波', 'ガチ叩き'] },
   柔: { kind: 'combo', names: ['ふわふわ乱舞', 'バウンスラッシュ', 'もふもふ連打', 'ぽよんアタック', 'ふにゃふにゃ旋風', 'ほんわか連撃'] },
@@ -208,12 +275,21 @@ function makeItems(): ItemDef[] {
   for (const [model, short, a, t, , vs] of NEW_GROUPS) {
     for (const v of vs) out.push({ ...buildDef(id++, v[0], short, model, v[3] ?? a, v[4] ?? t, v[1], v[2] ?? 1, false, rng2), isNew: true });
   }
+  // 遠距離型日用品（さらに別シード）
+  const rng3 = new RNG(20261230);
+  for (const [model, short, a, t, , vs] of RANGED_GROUPS) {
+    for (const v of vs) out.push({ ...buildDef(id++, v[0], short, model, v[3] ?? a, v[4] ?? t, v[1], v[2] ?? 1, false, rng3), isNew: true });
+  }
+  // 遠距離型の性能を反映（既存の水鉄砲も含む）
+  const rngR = new RNG(4649);
+  for (const d of out) applyRanged(d, rngR);
   return out;
 }
 
 export const ITEMS: ItemDef[] = makeItems();
-export const NEW_ITEM_COUNT = NEW_GROUPS.reduce((n, g) => n + g[5].length, 0);
-export const NEW_ITEM_MODELS = NEW_GROUPS.map((g) => g[0]);
+export const NEW_ITEM_COUNT = [...NEW_GROUPS, ...RANGED_GROUPS].reduce((n, g) => n + g[5].length, 0);
+export const NEW_ITEM_MODELS = [...NEW_GROUPS, ...RANGED_GROUPS].map((g) => g[0]);
+export const RANGED_ITEM_COUNT = RANGED_GROUPS.reduce((n, g) => n + g[5].length, 0);
 
 // ===== 凶器（本編で握った瞬間に即アウト） =====
 const WEAPON_SRC: [string, string, number, number][] = [
@@ -329,4 +405,6 @@ export const MINORI = { critRate: 0.02, critMult: 1.5, guard: 0.9 };
 export const MATCH = { prep: 180, main: 600, maxHp: 100 };
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 50;
+/** 100人バトルモードの人数 */
+export const BR_PLAYERS = 100;
 export const DEFAULT_PLAYERS = 8;
