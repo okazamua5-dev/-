@@ -19,6 +19,10 @@ export interface ItemDef {
   heal?: number;
   price?: number;
   heal_desc?: string;
+  /** 図鑑用の分類名（フライパン、歯ブラシなど） */
+  group?: string;
+  /** 今回追加した新日用品 */
+  isNew?: boolean;
 }
 
 type V = [string, number, number?, Attr?, ('消' | '一' | '強')?];
@@ -175,6 +179,7 @@ function buildDef(id: number, name: string, short: string, model: string, attr: 
   }
   const s = ATTR_SUF[attr];
   return {
+    group: short,
     id,
     name,
     model,
@@ -201,7 +206,7 @@ function makeItems(): ItemDef[] {
   // 新日用品は全バリエーションを使う（別シードで既存アイテムの性能は変えない）
   const rng2 = new RNG(20261229);
   for (const [model, short, a, t, , vs] of NEW_GROUPS) {
-    for (const v of vs) out.push(buildDef(id++, v[0], short, model, v[3] ?? a, v[4] ?? t, v[1], v[2] ?? 1, false, rng2));
+    for (const v of vs) out.push({ ...buildDef(id++, v[0], short, model, v[3] ?? a, v[4] ?? t, v[1], v[2] ?? 1, false, rng2), isNew: true });
   }
   return out;
 }

@@ -8,6 +8,7 @@ import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, ItemDef, CharDef } fr
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
 import { loadAssets } from './assets';
+import { addToCollection } from './collection';
 
 export interface ItemInst {
   def: ItemDef;
@@ -165,6 +166,8 @@ export class Game {
   attackHeld = false;
   mouseAttack = false;
   loading = '';
+  /** true なら読み込み後すぐに準備フェーズをスキップ */
+  autoSkipPrep = false;
   audio: AudioContext | null = null;
   fighterId = 0;
 
@@ -251,7 +254,8 @@ export class Game {
     this.populatePickups(this.hc, 'hc');
     // 全アイテムのテンプレートは遅延生成
     this.loading = '';
-    this.addFeed('ホームセンターに到着！ 3分以内に日用品を集めよう。', 'info');
+    if (this.autoSkipPrep) this.skipPrep();
+    else this.addFeed('ホームセンターに到着！ 3分以内に日用品を集めよう。（P：準備をスキップ）', 'info');
     this.last = performance.now();
     const loop = (t: number) => {
       if (this.disposed) return;
@@ -835,6 +839,7 @@ export class Game {
       if (f.isPlayer) {
         this.addFeed(`${p.def!.name} を拾った`, 'good');
         this.beep(660, 0.08, 'triangle', 0.05);
+        this.recordDex(p.def!);
       }
     }
     if (p.obj) {
@@ -869,11 +874,45 @@ export class Game {
     if (f.coins < price) return 'Tコインが足りません';
     f.coins -= price;
     f.inv.push({ def: d, dur: 1 });
+    if (f.isPlayer) this.recordDex(d);
     if (f.isPlayer) {
       this.addFeed(`${d.name}を購入（-${price}コイン）`, 'good');
       this.beep(740, 0.1, 'triangle', 0.05);
     }
     return `${d.name}を購入しました`;
+  }
+
+  /** 図鑑に登録（初獲得ならお知らせ） */
+  recordDex(d: ItemDef) {
+    if (addToCollection(d.id)) this.addFeed(`📖 図鑑に新登録：${d.name}`, 'good');
+  }
+
+  /** 準備フェーズを飛ばす。全員の空き枠を棚の日用品でおまかせ補充してから本編へ */
+  skipPrep() {
+    if (this.phase !== 'prep' || !this.player) return;
+    const shelf = this.rng.shuffle(this.pickups.filter((p) => !p.taken && p.kind === 'item' && p.def && !p.def.weapon));
+    const take = (f: Fighter, n: number) => {
+      while (f.inv.length < Math.min(n, f.slotMax)) {
+        const p = shelf.pop();
+        const def = p ? p.def! : this.rng.pick(ITEMS);
+        if (p) {
+          p.taken = true;
+          if (p.obj) {
+            this.scene.remove(p.obj);
+            p.obj = null;
+          }
+        }
+        f.inv.push({ def, dur: p?.dur ?? def.maxDur });
+        if (f.isPlayer) addToCollection(def.id);
+      }
+    };
+    // プレイヤーは回復用に3枠残す。CPUはそれぞれの目標数まで
+    const before = this.player.inv.length;
+    take(this.player, Math.max(3, this.player.slotMax - 3));
+    for (const f of this.fighters) if (!f.isPlayer) take(f, f.ai.wantItems);
+    this.startMain();
+    const got = this.player.inv.slice(before).map((i) => i.def.name);
+    this.addFeed(`⏩ 準備フェーズをスキップ。${got.length ? `おまかせで ${got.length}個 補充：${got.slice(0, 4).join('・')}${got.length > 4 ? ' ほか' : ''}` : ''}`, 'info');
   }
 
   // ====== フェーズ ======

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { Game, HudState } from './game/engine';
 import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS } from './game/data';
 import MobileControls from './MobileControls';
+import ItemDex from './ItemDex';
+import { getCollection } from './game/collection';
 
 const EMOJI: Record<string, string> = {
   pan: '🍳', pot: '🍲', kettle: '🫖', teapot: '🫖', mug: '☕', plate: '🍽️', bowl: '🥣', ladle: '🥄', rollpin: '🪵', cutboard: '🟫', lid: '🥘', spatula: '🥄', thermos: '🧴', petbottle: '🧃', winebottle: '🍾', carton: '🥛', can: '🥫', ricecooker: '🍚',
@@ -10,6 +12,9 @@ const EMOJI: Record<string, string> = {
   slipper: '🩴', boot: '🥾', fan: '🌀', dryer: '💇', iron: '👔', remote: '📺', book: '📕', magazine: '📰', lamp: '💡', trashcan: '🗑️', pole: '📏', beater: '🪭', racket: '🏸', ring: '🛟', beachball: '🏐', dumbbell: '🏋️', kettlebell: '🏋️',
   yogamat: '🧘', watergun: '🔫', ricebag: '🌾', jug: '🛢️', ketchup: '🍅', cushionbat: '📜',
   knife: '🔪', cutter: '🗡️', scissors: '✂️', hammer: '🔨', sledge: '🔨', saw: '🪚', bat: '⚾', machete: '🔪', axe: '🪓', crowbar: '🔧', wrench: '🔧', screwdriver: '🪛', pick: '⛏️',
+  whisk: '🥄', tongs: '🥢', grater: '🧀', colander: '🥣', toaster: '🍞', blender: '🥤', ekettle: '🫖', dripper: '☕', container: '🍱', soy: '🍶', peeler: '🥕', shaker: '🧂',
+  toothbrush: '🪥', toothpaste: '🦷', shampoo: '🧴', hairbrush: '💇', handmirror: '🪞', washbowl: '🛁', rubberduck: '🦆', laundrybasket: '🧺', pinchhanger: '👕', lintroller: '🧻', vacuum: '🧹', swatter: '🪰',
+  scratcher: '🤚', shoehorn: '👞', uchiwa: '🪭', stapler: '📎', tape: '📼', calculator: '🧮', smartphone: '📱', controller: '🎮', headphones: '🎧', lantern: '🏮', cooler: '🧊', piggybank: '🐷', daruma: '🔴', maneki: '🐱', kendama: '🎯', cone: '🚧',
   bandaid: '🩹', onigiri: '🍙', tea: '🍵', drink: '🧪', bento: '🍱', firstaid: '🧰', iv: '💧', protein: '🥤',
 };
 const ATTR_CLS: Record<string, string> = { 硬: 'bg-slate-500 text-white', 柔: 'bg-pink-500 text-white', 液: 'bg-cyan-500 text-white' };
@@ -91,7 +96,8 @@ export default function App() {
   const [shop, setShop] = useState(false);
   const [store, setStore] = useState(false);
   const [msg, setMsg] = useState('');
-  const [showCat, setShowCat] = useState(false);
+  const [showDex, setShowDex] = useState(false);
+  const [skipPrep, setSkipPrep] = useState(() => localStorage.getItem('tissue.skipPrep') === '1');
   const [players, setPlayers] = useState(() => {
     const v = Number(localStorage.getItem('tissue.players'));
     return v >= MIN_PLAYERS && v <= MAX_PLAYERS ? v : DEFAULT_PLAYERS;
@@ -109,12 +115,13 @@ export default function App() {
     setTimeout(async () => {
       const cv = canvasRef.current!;
       const g = new Game(cv, sel, (h) => setHud(h), players);
+      g.autoSkipPrep = skipPrep;
       gameRef.current = g;
       (window as unknown as { __game?: Game }).__game = g;
       (g as unknown as { __defs: unknown }).__defs = { ITEMS, WEAPONS, HEALS };
       await g.init();
     }, 50);
-  }, [sel, players]);
+  }, [sel, players, skipPrep]);
 
   const changePlayers = (n: number) => {
     const v = Math.max(MIN_PLAYERS, Math.min(MAX_PLAYERS, Math.round(n)));
@@ -135,6 +142,10 @@ export default function App() {
       if (['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(e.code)) e.preventDefault();
       if (e.repeat) return;
       setKbMode(true);
+      if (e.code === 'KeyP' && game.phase === 'prep') {
+        game.skipPrep();
+        return;
+      }
       if (e.code === 'KeyB' && game.player.alive) {
         setShop((s) => {
           if (!s) document.exitPointerLock?.();
@@ -303,22 +314,21 @@ export default function App() {
                   <div>Tab：ストレージ</div>
                 </div>
               )}
-              <button className="mt-2 text-xs text-sky-300 underline" onClick={() => setShowCat(!showCat)}>
-                アイテム図鑑（日用品 {ITEMS.length} 種 ／ 凶器 {WEAPONS.length} 種 ／ 回復 {HEALS.length} 種）
-              </button>
             </div>
           </div>
-          {showCat && (
-            <div className="mt-3 max-h-60 overflow-auto rounded-xl bg-black/40 p-3">
-              <div className="flex flex-wrap gap-1.5 text-xs">
-                {ITEMS.map((i) => (
-                  <span key={i.id} className="rounded bg-white/10 px-1.5 py-0.5">
-                    {EMOJI[i.model] || '📦'} {i.name} <span className={`rounded px-1 ${ATTR_CLS[i.attr]}`}>{i.attr}</span> <span className="text-slate-400">{i.type[0]}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
+          <div className="mt-3 flex justify-center">
+            <button onClick={() => setShowDex(true)} className="group flex items-center gap-3 rounded-2xl border border-amber-400/40 bg-gradient-to-r from-amber-500/20 to-orange-500/10 px-5 py-2.5 text-left shadow-lg transition hover:scale-[1.02] hover:border-amber-300">
+              <span className="text-3xl">📖</span>
+              <span>
+                <span className="block text-lg font-black text-amber-300">日用品図鑑</span>
+                <span className="block text-xs text-slate-300">
+                  獲得 {ITEMS.filter((i) => getCollection().has(i.id)).length} / {ITEMS.length} 種（凶器 {WEAPONS.length} ・ 回復 {HEALS.length} 種も収録）
+                </span>
+              </span>
+              <span className="ml-2 text-amber-300 transition group-hover:translate-x-1">▶</span>
+            </button>
+          </div>
+          {showDex && <ItemDex onClose={() => setShowDex(false)} />}
           <div className="mx-auto mt-5 max-w-xl rounded-xl bg-white/5 p-3 sm:p-4">
             <div className="flex items-center justify-between text-sm">
               <span className="font-bold text-amber-300">参加人数</span>
@@ -349,6 +359,23 @@ export default function App() {
               ゲーム開始
             </button>
             <div className="mt-2 text-xs text-slate-400">プレイヤー＋CPU {players - 1}人 ／ 安置収縮なし・全域が戦場</div>
+            <label className="mx-auto mt-3 flex w-fit cursor-pointer items-center gap-2 rounded-full bg-white/5 px-4 py-1.5 text-sm hover:bg-white/10">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-amber-400"
+                checked={skipPrep}
+                onChange={(e) => {
+                  setSkipPrep(e.target.checked);
+                  try {
+                    localStorage.setItem('tissue.skipPrep', e.target.checked ? '1' : '0');
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+              />
+              ⏩ 準備フェーズ（ホームセンター）をスキップしていきなり本編から
+            </label>
+            {skipPrep && <div className="mt-1 text-[11px] text-slate-400">空き枠は棚の日用品でおまかせ補充されます（回復用に3枠は空けておきます）</div>}
           </div>
         </div>
       </div>
@@ -447,6 +474,17 @@ export default function App() {
           {h.prompt && <div className="pointer-events-none absolute left-1/2 top-[42%] max-w-[80vw] -translate-x-1/2 rounded-lg bg-black/70 px-3 py-1 text-center text-xs font-bold text-amber-200 sm:top-[58%] sm:max-w-none sm:px-4 sm:py-1.5 sm:text-sm">{h.prompt}</div>}
           {h.phase === 'prep' && h.alive && (
             <div className="pointer-events-none absolute left-1/2 top-[30%] max-w-[82vw] -translate-x-1/2 rounded-lg bg-black/55 px-3 py-1 text-center text-xs sm:top-[22%] sm:max-w-none sm:px-4 sm:text-sm">棚の日用品を探して {mobile ? '「拾う」' : '[E]'} で拾おう。凶器が紛れているぞ！ 空き枠は回復アイテム用に残しておくこと。</div>
+          )}
+          {h.phase === 'prep' && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                game?.skipPrep();
+              }}
+              className="absolute bottom-[3.75rem] left-1/2 z-20 -translate-x-1/2 rounded-full border border-amber-300/60 bg-black/65 px-3 py-1.5 text-xs font-bold text-amber-200 shadow-lg backdrop-blur hover:bg-amber-500/30 sm:bottom-20 sm:px-4 sm:text-sm"
+            >
+              ⏩ 準備をスキップ{mobile ? '' : '（P）'}
+            </button>
           )}
           {/* ホットバー */}
           <div className="absolute bottom-2 left-1/2 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 gap-1 overflow-x-auto rounded-xl bg-black/55 p-1.5 backdrop-blur sm:max-w-none sm:overflow-visible">
@@ -589,14 +627,20 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-                <button className="mt-4 rounded-full bg-amber-400 px-8 py-2 font-black text-slate-900" onClick={() => window.location.reload()}>
-                  もう一度
-                </button>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  <button className="rounded-full bg-amber-400 px-8 py-2 font-black text-slate-900" onClick={() => window.location.reload()}>
+                    もう一度
+                  </button>
+                  <button className="rounded-full border border-amber-400/60 bg-white/10 px-5 py-2 font-bold text-amber-200" onClick={() => setShowDex(true)}>
+                    📖 図鑑を見る
+                  </button>
+                </div>
               </div>
             </div>
           )}
         </>
       )}
+      {showDex && screen === 'play' && <ItemDex onClose={() => setShowDex(false)} />}
       {(!h || h.loading) && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-slate-950">
           <div className="text-4xl font-black tracking-widest text-amber-300 sm:text-5xl">ティッシュ</div>
