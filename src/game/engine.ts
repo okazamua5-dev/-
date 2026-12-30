@@ -71,6 +71,10 @@ export interface Fighter {
   defK: number;
   pend: { src: Fighter; t: number } | null;
   hitT: number;
+  /** 被ダメージモーション: 押された向き（キャラから見た左右・前後）と強さ */
+  hitX: number;
+  hitZ: number;
+  hitPow: number;
   deadT: number;
   phase: number;
   speed: number;
@@ -562,6 +566,9 @@ export class Game {
       defK: 0,
       pend: null,
       hitT: 0,
+      hitX: 0,
+      hitZ: -1,
+      hitPow: 0,
       deadT: 0,
       phase: 0,
       speed: 0,
@@ -1545,7 +1552,7 @@ export class Game {
     if (t.defT > 0) dmg *= 1 + t.defK;
     t.hp -= dmg;
     if (this.mode === 'trial' && src && src !== t && src.isPlayer && dmg >= 0.5) this.addFeed(`🎯 ${t.name}に${Math.round(dmg)}ダメージ`, 'info');
-    t.hitT = 1;
+    if (dmg >= 1) this.hitReact(t, dmg, src, o);
     if (t.isPlayer) {
       this.hurtFlash = Math.min(1, this.hurtFlash + dmg / 30 + 0.2);
       this.beep(110, 0.15, 'sawtooth', 0.07);
@@ -1571,6 +1578,41 @@ export class Game {
         return;
       }
       this.eliminate(t, src, src ? `${src.name}に倒された` : '力尽きた');
+    }
+  }
+
+  /** 被ダメージモーション: どちらから押されたかと強さを記録し、近ければ火花を出す */
+  hitReact(t: Fighter, dmg: number, src: Fighter | null, o: { direct?: boolean; knock?: number; dir?: number[]; ranged?: boolean }) {
+    let kx = 0,
+      kz = 0;
+    if (o.dir) {
+      kx = o.dir[0];
+      kz = o.dir[1];
+    } else if (src && src !== t) {
+      kx = t.pos.x - src.pos.x;
+      kz = t.pos.z - src.pos.z;
+    }
+    const kl = Math.hypot(kx, kz);
+    if (kl > 1e-4) {
+      // ワールドの向き → キャラから見た向き（+Xが左、+Zが前）
+      const c = Math.cos(t.yaw),
+        sn = Math.sin(t.yaw);
+      t.hitX = (kx * c - kz * sn) / kl;
+      t.hitZ = (kx * sn + kz * c) / kl;
+    } else {
+      t.hitX = 0;
+      t.hitZ = -1;
+    }
+    const pow = clamp(dmg / 32 + (o.knock ?? 0) / 22, 0.3, 1);
+    // 前の揺れが残っているうちは強い方を残す
+    t.hitPow = t.hitT > 0.4 ? Math.max(t.hitPow, pow) : pow;
+    t.hitT = 1;
+    if (o.direct && !o.ranged) {
+      const c = this.camera.position;
+      if ((t.pos.x - c.x) ** 2 + (t.pos.z - c.z) ** 2 < 40 * 40) {
+        const hp = new THREE.Vector3(t.pos.x - (kl > 1e-4 ? (kx / kl) * 0.25 : 0), t.pos.y + t.char.height * 0.62, t.pos.z - (kl > 1e-4 ? (kz / kl) * 0.25 : 0));
+        this.addFx(hp, 0xfff4c0, 0.07 + pow * 0.06, 2.6, 0.16);
+      }
     }
   }
 
@@ -1648,6 +1690,7 @@ export class Game {
         o.coins -= v;
         got += v;
         o.hitT = 0.6;
+        o.hitPow = 0.35;
       }
       this.gainCoins(f, got);
       if (f.isPlayer) this.addFeed(got ? `コインスイトール！ 🪙${got}吸収` : 'コインスイトール！ 近くに敵がいない', got ? 'good' : 'warn');
@@ -2495,7 +2538,8 @@ export class Game {
     f.spdT = Math.max(0, f.spdT - dt);
     f.boxSlowT = Math.max(0, f.boxSlowT - dt);
     f.defT = Math.max(0, f.defT - dt);
-    f.hitT = Math.max(0, f.hitT - dt * 3.5);
+    // 強い攻撃ほど長くよろける
+    f.hitT = Math.max(0, f.hitT - dt * (3.2 - f.hitPow * 1.2));
     f.guardT = Math.max(0, f.guardT - dt);
     if (f.skillAnim > 0) f.skillAnim += dt * 2.2;
     if (f.skillAnim > 1) f.skillAnim = 0;
@@ -2551,6 +2595,9 @@ export class Game {
       atk: f.atkT,
       atkKind: f.atkKind,
       hit: f.hitT,
+      hitX: f.hitX,
+      hitZ: f.hitZ,
+      hitPow: f.hitPow,
       dead: f.deadT,
       skill: f.skillAnim,
     };

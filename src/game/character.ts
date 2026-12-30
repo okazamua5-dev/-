@@ -85,6 +85,8 @@ export interface Rig {
     actions: Partial<Record<ClipKey, THREE.AnimationAction>>;
     weights: Record<ClipKey, number>;
     lastT: number;
+    /** 被ダメージモーションで動かすボーン（アニメーションで毎フレーム上書きされるものだけ） */
+    hb?: { torso?: THREE.Object3D; spine?: THREE.Object3D; neck?: THREE.Object3D; head?: THREE.Object3D; armL?: THREE.Object3D; armR?: THREE.Object3D; legL?: THREE.Object3D; legR?: THREE.Object3D; knL?: THREE.Object3D; knR?: THREE.Object3D };
   };
 }
 
@@ -194,7 +196,29 @@ function makeGlbRig(def: CharDef, entry: CharacterEntry, gltf: GLTF): Rig {
     if (a) a.time = Math.random() * a.getClip().duration;
   }
 
-  const rig: Rig = { root, body, b, hold: holdInner, held: null, def, height: def.height, glb: { mixer, actions, weights, lastT: -1 } };
+  // アニメーションのトラックがあるボーンだけ被ダメージモーションに使う（上書きされないボーンは揺れが溜まるため）
+  const tracked = new Set<string>();
+  for (const a of Object.values(actions)) for (const t of a!.getClip().tracks) tracked.add(normBone(t.name.split('.').slice(0, -1).join('.')));
+  const pick = (...names: string[]) => {
+    for (const n of names) {
+      const k = normBone(n);
+      if (bones[k] && tracked.has(normBone(bones[k].name))) return bones[k];
+    }
+    return undefined;
+  };
+  const hb = {
+    torso: pick('Torso', 'Spine2', 'mixamorigSpine2', 'chest'),
+    spine: pick('Abdomen', 'Spine', 'mixamorigSpine', 'spine'),
+    neck: pick('Neck', 'mixamorigNeck', 'neck'),
+    head: pick('Head', 'mixamorigHead', 'head'),
+    armL: pick('UpperArm.L', 'mixamorigLeftArm', 'upperarm_l'),
+    armR: pick('UpperArm.R', 'mixamorigRightArm', 'upperarm_r'),
+    legL: pick('UpperLeg.L', 'mixamorigLeftUpLeg', 'thigh_l'),
+    legR: pick('UpperLeg.R', 'mixamorigRightUpLeg', 'thigh_r'),
+    knL: pick('LowerLeg.L', 'mixamorigLeftLeg', 'calf_l'),
+    knR: pick('LowerLeg.R', 'mixamorigRightLeg', 'calf_r'),
+  };
+  const rig: Rig = { root, body, b, hold: holdInner, held: null, def, height: def.height, glb: { mixer, actions, weights, lastT: -1, hb } };
   addSpecialFx(rig, def, headG, body);
   return rig;
 }
@@ -241,6 +265,71 @@ function addSpecialFx(rig: Rig, def: CharDef, headG: THREE.Object3D, body: THREE
     body.add(aura);
     rig.aura = aura;
   }
+}
+
+/** 被ダメージの揺れの大きさ: 一瞬でのけぞって、ゆっくり戻る */
+function hitEnv(p: PoseState) {
+  const h = p.hit;
+  const e = h > 0.84 ? (1 - h) / 0.16 : h / 0.84;
+  return ease(Math.min(1, e)) * (p.hitPow ?? 0.5);
+}
+/** 押された向き（キャラ基準） */
+function hitDirOf(p: PoseState) {
+  let x = p.hitX ?? 0,
+    z = p.hitZ ?? -1;
+  const l = Math.hypot(x, z);
+  if (l < 1e-4) return { x: 0, z: -1 };
+  x /= l;
+  z /= l;
+  return { x, z };
+}
+const _ax = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _pq = new THREE.Quaternion();
+const _Y = new THREE.Vector3(0, 1, 0);
+/** キャラ基準の軸まわりにボーンを回す（アニメーションの上に重ねる） */
+function turnBone(bone: THREE.Object3D | undefined, yaw: number, ax: number, ay: number, az: number, ang: number) {
+  if (!bone || !bone.parent || Math.abs(ang) < 1e-4) return;
+  _ax.set(ax, ay, az).applyAxisAngle(_Y, yaw);
+  bone.parent.getWorldQuaternion(_pq);
+  _ax.applyQuaternion(_pq.invert()).normalize();
+  bone.quaternion.premultiply(_q.setFromAxisAngle(_ax, ang));
+}
+/** GLBキャラの被ダメージモーション: 押された方へのけぞり、頭が振られ、腕が浮き、膝が抜ける */
+function hitReactGlb(rig: Rig, p: PoseState) {
+  const hb = rig.glb?.hb;
+  const e = hitEnv(p);
+  const d = hitDirOf(p);
+  // 押された向き d へ上半身が倒れる回転軸 = 上 × d
+  const ax = d.z,
+    az = -d.x;
+  const yaw = rig.root.rotation.y;
+  const wob = Math.sin((1 - p.hit) * PI * 4) * (1 - p.hit) * 0.25;
+  if (hb) {
+    turnBone(hb.spine, yaw, ax, 0, az, e * 0.32);
+    turnBone(hb.torso, yaw, ax, 0, az, e * 0.4 + wob * e);
+    // 横から当たると体がねじれる
+    turnBone(hb.torso, yaw, 0, 1, 0, -d.x * e * 0.35);
+    turnBone(hb.neck, yaw, ax, 0, az, e * 0.3);
+    turnBone(hb.head, yaw, ax, 0, az, e * 0.45 - wob * e * 1.5);
+    turnBone(hb.head, yaw, 0, 0, 1, Math.sin((1 - p.hit) * PI * 3) * e * 0.25);
+    // 腕は勢いで外へ跳ね上がる
+    turnBone(hb.armL, yaw, 0, 0, 1, e * 0.9);
+    turnBone(hb.armR, yaw, 0, 0, 1, -e * 0.9);
+    turnBone(hb.armL, yaw, ax, 0, az, e * 0.5);
+    turnBone(hb.armR, yaw, ax, 0, az, e * 0.5);
+    // 膝が抜けて腰が落ちる
+    turnBone(hb.legL, yaw, 1, 0, 0, -e * 0.35);
+    turnBone(hb.legR, yaw, 1, 0, 0, -e * 0.35);
+    turnBone(hb.knL, yaw, 1, 0, 0, e * 0.6);
+    turnBone(hb.knR, yaw, 1, 0, 0, e * 0.6);
+  }
+  // 体全体も押された方へ少しずれて傾く
+  rig.body.position.x += d.x * e * 0.1;
+  rig.body.position.z += d.z * e * 0.1;
+  rig.body.position.y -= e * 0.07;
+  rig.body.rotation.x += d.z * e * 0.12;
+  rig.body.rotation.z += -d.x * e * 0.12;
 }
 
 /** GLBキャラのアニメーション制御（ゲームの状態 → クリップの重みと再生位置） */
@@ -307,10 +396,7 @@ function poseGlb(rig: Rig, p: PoseState) {
   if (p.atk > 0 && p.atkKind === 'side') rig.body.rotation.y = Math.sin(Math.min(1, p.atk) * PI) * 0.6 - 0.25;
   if (p.atk > 0 && p.atkKind === 'shake' && p.atk < 0.5) rig.body.position.y = Math.abs(Math.sin(p.atk * PI * 2 * 7)) * 0.03;
   if (p.atk > 0 && p.atkKind === 'special') rig.body.position.y = Math.sin(Math.min(1, p.atk / 0.6) * PI) * 0.25;
-  if (p.hit > 0 && p.dead <= 0) {
-    rig.body.rotation.x = -0.22 * p.hit;
-    rig.body.position.z = -0.06 * p.hit;
-  }
+  if (p.hit > 0 && p.dead <= 0) hitReactGlb(rig, p);
   rig.root.rotation.x = 0;
   if (rig.aura) {
     const m = rig.aura.material as THREE.MeshBasicMaterial;
@@ -722,6 +808,10 @@ export interface PoseState {
   atk: number; // 攻撃進行 0..1 (0=なし)
   atkKind: 'swing' | 'special' | 'spin' | 'punch' | 'shake' | 'side';
   hit: number; // 0..1
+  /** 押された向き（+Xが左、+Zが前）と強さ 0..1 */
+  hitX?: number;
+  hitZ?: number;
+  hitPow?: number;
   dead: number; // 0..1 (倒れ具合)
   skill: number; // スキル発動ポーズ
 }
@@ -911,14 +1001,28 @@ export function pose(rig: Rig, p: PoseState) {
       b.spine.rotation.x += 0.15;
     }
   }
-  // 被弾
-  if (p.hit > 0) {
-    const k = p.hit;
-    b.spine.rotation.x -= 0.4 * k;
-    b.head.rotation.x -= 0.3 * k;
-    b.shL.rotation.z += 0.5 * k;
-    b.shR.rotation.z -= 0.5 * k;
-    b.body.position.z -= 0.05 * k;
+  // 被弾: 押された方へのけぞり、頭が振られ、腕が浮き、膝が抜ける
+  if (p.hit > 0 && p.dead <= 0) {
+    const e = hitEnv(p);
+    const d = hitDirOf(p);
+    const wob = Math.sin((1 - p.hit) * PI * 4) * (1 - p.hit) * 0.25;
+    b.spine.rotation.x += d.z * (e * 0.75 + wob * e);
+    b.spine.rotation.z += -d.x * e * 0.6;
+    b.spine.rotation.y += -d.x * e * 0.35;
+    b.neck.rotation.x += d.z * e * 0.3;
+    b.head.rotation.x += d.z * (e * 0.45 - wob * e * 1.5);
+    b.head.rotation.z += Math.sin((1 - p.hit) * PI * 3) * e * 0.25;
+    b.shL.rotation.z += e * 0.9;
+    b.shR.rotation.z -= e * 0.9;
+    b.shL.rotation.x += d.z * e * 0.5;
+    b.shR.rotation.x += d.z * e * 0.5;
+    b.thL.rotation.x -= e * 0.35;
+    b.thR.rotation.x -= e * 0.35;
+    b.knL.rotation.x += e * 0.6;
+    b.knR.rotation.x += e * 0.6;
+    b.body.position.x += d.x * e * 0.1;
+    b.body.position.z += d.z * e * 0.1;
+    b.body.position.y -= e * 0.07;
   }
   // 死亡
   if (p.dead > 0) {
