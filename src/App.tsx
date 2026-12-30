@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Game, HudState, type GameMode } from './game/engine';
-import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS, BR_PLAYERS, RANGED_ITEM_COUNT } from './game/data';
+import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, RANGED_ITEM_COUNT } from './game/data';
 import MobileControls from './MobileControls';
 import ItemDex from './ItemDex';
 import { getCollection } from './game/collection';
@@ -78,7 +78,14 @@ function Minimap({ h }: { h: HudState }) {
       g.arc(px, pz, r, 0, 7);
       g.fill();
     };
-    for (const d of h.dots) plot(d, d.e ? '#ff4040' : '#ffd23a', d.e ? 3 : 1.6);
+    for (const d of h.dots) plot(d, d.e ? (h.mode === 'kaiju' ? '#60b0ff' : '#ff4040') : '#ffd23a', d.e ? 3 : 1.6);
+    if (h.boss && h.boss.hp > 0) {
+      // 怪獣（範囲外なら縁に表示）
+      const L = Math.hypot(h.boss.x, h.boss.z);
+      const kk = L > range * 0.92 ? (range * 0.92) / L : 1;
+      plot({ x: h.boss.x * kk, z: h.boss.z * kk }, '#ff2a2a', 7);
+      plot({ x: h.boss.x * kk, z: h.boss.z * kk }, '#3a0a0a', 3.5);
+    }
     g.fillStyle = '#fff';
     g.beginPath();
     g.moveTo(S / 2, S / 2 - 6);
@@ -104,7 +111,10 @@ export default function App() {
     const v = Number(localStorage.getItem('tissue.players'));
     return v >= MIN_PLAYERS && v <= MAX_PLAYERS ? v : DEFAULT_PLAYERS;
   });
-  const [mode, setMode] = useState<GameMode>(() => (localStorage.getItem('tissue.mode') === 'br100' ? 'br100' : 'normal'));
+  const [mode, setMode] = useState<GameMode>(() => {
+    const m = localStorage.getItem('tissue.mode');
+    return m === 'br100' || m === 'kaiju' ? m : 'normal';
+  });
   const [kbMode, setKbMode] = useState(false);
   const [mobile, setMobile] = useState(() => window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 768);
   const shopRef = useRef(false);
@@ -342,19 +352,20 @@ export default function App() {
           </div>
           {showDex && <ItemDex onClose={() => setShowDex(false)} />}
           {/* モード選択 */}
-          <div className="mx-auto mt-5 grid max-w-xl grid-cols-2 gap-2 sm:gap-3">
+          <div className="mx-auto mt-5 grid max-w-2xl grid-cols-3 gap-2 sm:gap-3">
             {(
               [
                 ['normal', '⚔️ 通常バトル', `${MIN_PLAYERS}〜${MAX_PLAYERS}人・準備フェーズあり`],
                 ['br100', '💯 100人バトル', '100人で戦う大人数モード'],
+                ['kaiju', '🦖 100人怪獣討伐', '100人で協力して巨大怪獣を倒す'],
               ] as [GameMode, string, string][]
             ).map(([id, label, desc]) => (
               <button
                 key={id}
                 onClick={() => changeMode(id)}
-                className={`rounded-xl border-2 p-2.5 text-left transition sm:p-3 ${mode === id ? (id === 'br100' ? 'border-sky-400 bg-sky-500/20 shadow-lg shadow-sky-500/20' : 'border-amber-400 bg-amber-400/15 shadow-lg shadow-amber-500/20') : 'border-white/10 bg-white/5 hover:bg-white/10'}`}
+                className={`rounded-xl border-2 p-2 text-left transition sm:p-3 ${mode === id ? (id === 'br100' ? 'border-sky-400 bg-sky-500/20 shadow-lg shadow-sky-500/20' : id === 'kaiju' ? 'border-rose-400 bg-rose-500/20 shadow-lg shadow-rose-500/20' : 'border-amber-400 bg-amber-400/15 shadow-lg shadow-amber-500/20') : 'border-white/10 bg-white/5 hover:bg-white/10'}`}
               >
-                <div className="text-base font-black sm:text-lg">{label}</div>
+                <div className="text-sm font-black sm:text-lg">{label}</div>
                 <div className="text-[11px] text-slate-300 sm:text-xs">{desc}</div>
               </button>
             ))}
@@ -385,6 +396,23 @@ export default function App() {
               </div>
               {players > 24 && <div className="mt-2 text-center text-[11px] text-slate-400">※人数が多いと端末によっては動作が重くなります</div>}
             </div>
+          ) : mode === 'kaiju' ? (
+            <div className="mx-auto mt-3 max-w-xl rounded-xl border border-rose-400/30 bg-rose-950/40 p-3 text-sm leading-relaxed sm:p-4">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-rose-300">100人怪獣討伐（協力戦）</span>
+                <span className="text-lg font-black">
+                  {KAIJU_PLAYERS}人 <span className="text-xs font-normal text-slate-400">（あなた＋CPU {KAIJU_PLAYERS - 1}人）</span>
+                </span>
+              </div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-slate-300">
+                <li>全員が味方。味方の攻撃は当たりません。準備フェーズで日用品を集めてから本編へ。</li>
+                <li>本編の新東京に巨大怪獣が出現。制限時間内に全員で体力を削りきれば討伐成功。</li>
+                <li>近接攻撃は足元に、遠距離型は体のどこにでも当たります。</li>
+                <li>赤い円・帯は攻撃予告（かみつき・大地踏み・突進）。塗りつぶされる前に逃げよう。</li>
+                <li>全滅または時間切れで失敗。順位は怪獣に与えたダメージで決まります。</li>
+              </ul>
+              <div className="mt-1.5 text-center text-[11px] text-slate-400">※端末によっては動作が重くなります</div>
+            </div>
           ) : (
             <div className="mx-auto mt-3 max-w-xl rounded-xl border border-sky-400/30 bg-sky-950/40 p-3 text-sm leading-relaxed sm:p-4">
               <div className="flex items-center justify-between">
@@ -401,7 +429,7 @@ export default function App() {
             <button onClick={start} className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-10 py-3 text-lg font-black text-slate-900 shadow-xl shadow-orange-500/40 transition hover:scale-105 sm:px-14 sm:text-xl">
               ゲーム開始
             </button>
-            <div className="mt-2 text-xs text-slate-400">プレイヤー＋CPU {(mode === 'br100' ? BR_PLAYERS : players) - 1}人 ／ 安置収縮なし・全域が戦場</div>
+            <div className="mt-2 text-xs text-slate-400">プレイヤー＋CPU {(mode === 'br100' ? BR_PLAYERS : mode === 'kaiju' ? KAIJU_PLAYERS : players) - 1}人{mode === 'kaiju' ? ' ／ 全員で協力して怪獣を倒そう' : ''}</div>
             <label className="mx-auto mt-3 flex w-fit cursor-pointer items-center gap-2 rounded-full bg-white/5 px-4 py-1.5 text-sm hover:bg-white/10">
               <input
                 type="checkbox"
@@ -463,10 +491,22 @@ export default function App() {
           {/* 上部: 時間 */}
           <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 text-center">
             <div className="rounded-xl bg-black/55 px-3 py-1 backdrop-blur sm:px-5">
-              <div className="text-[11px] tracking-widest text-amber-300">{h.phase === 'prep' ? '準備フェーズ：ホームセンター' : h.phase === 'main' ? (h.mode === 'br100' ? '💯 100人バトル：新東京' : '本編：新東京') : '試合終了'}</div>
+              <div className="text-[11px] tracking-widest text-amber-300">{h.phase === 'prep' ? (h.mode === 'kaiju' ? '準備フェーズ：怪獣に備えて日用品を集めよう' : '準備フェーズ：ホームセンター') : h.phase === 'main' ? (h.mode === 'br100' ? '💯 100人バトル：新東京' : h.mode === 'kaiju' ? '🦖 100人怪獣討伐：新東京' : '本編：新東京') : '試合終了'}</div>
               <div className="text-2xl font-black tabular-nums sm:text-3xl">{fmt(h.timeLeft)}</div>
               <div className="text-[11px] text-slate-300">生存 {h.aliveCount}/{h.total}</div>
             </div>
+            {h.boss && (
+              <div className="mt-1.5 w-[min(78vw,440px)] rounded-xl bg-black/60 px-3 py-1.5 backdrop-blur">
+                <div className="flex items-center justify-between text-xs font-bold sm:text-sm">
+                  <span className="text-rose-300">🦖 {h.boss.name}{h.boss.enraged ? ' 🔥激怒' : ''}</span>
+                  <span className="tabular-nums">{Math.ceil(h.boss.hp).toLocaleString()} / {h.boss.maxHp.toLocaleString()}</span>
+                </div>
+                <div className="mt-1 h-3 overflow-hidden rounded bg-slate-800 sm:h-4">
+                  <div className="h-full transition-all" style={{ width: `${(h.boss.hp / h.boss.maxHp) * 100}%`, background: h.boss.enraged ? 'linear-gradient(90deg,#b91c1c,#f97316)' : 'linear-gradient(90deg,#be123c,#fb7185)' }} />
+                </div>
+              </div>
+            )}
+            {h.boss?.warn && h.alive && Math.hypot(h.boss.x, h.boss.z) < 70 && <div className="mt-1 animate-pulse text-lg font-black text-red-400 drop-shadow sm:text-2xl">⚠ {h.boss.warn}が来る！</div>}
           </div>
           {/* 左上: ステータス */}
           <div className="pointer-events-none absolute left-2 top-16 w-36 space-y-1 sm:left-3 sm:top-3 sm:w-72 sm:space-y-1.5">
@@ -504,7 +544,7 @@ export default function App() {
           <div className="pointer-events-none absolute right-2 top-2 flex w-20 flex-col items-end gap-2 sm:right-3 sm:top-3 sm:w-56">
             <Minimap h={h} />
             <div className="hidden w-full rounded-lg bg-black/55 p-2 text-xs backdrop-blur sm:block">
-              <div className="mb-1 font-bold text-amber-300">Tコインランキング</div>
+              <div className="mb-1 font-bold text-amber-300">{h.mode === 'kaiju' ? '怪獣へのダメージ' : 'Tコインランキング'}</div>
               <div className="mb-1 text-[10px] text-slate-400">生存 {h.aliveCount}/{h.total}人</div>
               {h.ranking
                 .map((r, i) => ({ r, i }))
@@ -514,7 +554,7 @@ export default function App() {
                     <span>
                       {i + 1}. {r.name.slice(0, 12)}
                     </span>
-                    <span>🪙{r.coins}</span>
+                    <span>{h.mode === 'kaiju' ? '⚔' : '🪙'}{r.coins}</span>
                   </div>
                 ))}
             </div>
@@ -673,15 +713,25 @@ export default function App() {
             <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/75">
               <div className="max-h-[85dvh] w-[calc(100vw-2rem)] max-w-[520px] overflow-auto rounded-2xl bg-slate-900 p-4 text-center shadow-2xl sm:p-6">
                 <div className="text-sm tracking-widest text-amber-300">RESULT</div>
-                <div className="mt-1 text-3xl font-black sm:text-4xl">{h.place === 1 ? '🏆 優勝！' : `${h.place}位`}</div>
-                <div className="mt-1 text-slate-300">優勝：{h.winner}</div>
+                {h.mode === 'kaiju' ? (
+                  <>
+                    <div className={`mt-1 text-3xl font-black sm:text-4xl ${h.result === 'win' ? 'text-amber-300' : 'text-slate-300'}`}>{h.result === 'win' ? '🎉 討伐成功！' : '💀 討伐失敗…'}</div>
+                    <div className="mt-1 text-slate-300">MVP：{h.winner}</div>
+                    <div className="text-sm text-slate-400">あなたのダメージ順位：{h.place}位</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="mt-1 text-3xl font-black sm:text-4xl">{h.place === 1 ? '🏆 優勝！' : `${h.place}位`}</div>
+                    <div className="mt-1 text-slate-300">優勝：{h.winner}</div>
+                  </>
+                )}
                 <div className="mt-3 space-y-0.5 text-left text-sm">
                   {h.ranking.map((r, i) => (
                     <div key={i} className={`flex justify-between rounded px-2 py-0.5 ${r.me ? 'bg-amber-500/20 font-bold' : 'bg-white/5'}`}>
                       <span>
                         {i + 1}. {r.name} {r.alive ? '' : '（脱落）'}
                       </span>
-                      <span>🪙 {r.coins}</span>
+                      <span>{h.mode === 'kaiju' ? '⚔' : '🪙'} {r.coins}</span>
                     </div>
                   ))}
                 </div>

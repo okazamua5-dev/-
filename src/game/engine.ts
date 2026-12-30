@@ -4,7 +4,8 @@ import { buildHomeCenter } from './homecenter';
 import { buildCity, CITY } from './city';
 import { makeRig, setHeld, pose, Rig, PoseState } from './character';
 import { itemTemplate } from './props';
-import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, MINORI, ItemDef, CharDef, RangedDef } from './data';
+import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, KAIJU_HP_PER_PLAYER, MINORI, ItemDef, CharDef, RangedDef } from './data';
+import { Kaiju, KAIJU_ATK, type KaijuAtk } from './kaiju';
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
 import { loadAssets } from './assets';
@@ -67,6 +68,8 @@ export interface Fighter {
   skillAnim: number;
   elimAt: number;
   killedBy: string;
+  /** 怪獣に与えたダメージ（怪獣討伐モードの順位） */
+  kdmg: number;
   nameplate: THREE.Sprite | null;
   plateKey: string;
   contactCd: Map<number, number>;
@@ -96,7 +99,7 @@ interface Fx {
   dur: number;
   grow: number;
 }
-export type GameMode = 'normal' | 'br100';
+export type GameMode = 'normal' | 'br100' | 'kaiju';
 export interface HudState {
   phase: 'prep' | 'main' | 'ended';
   timeLeft: number;
@@ -137,6 +140,10 @@ export interface HudState {
   ranged: boolean;
   /** 弾が当たった表示 */
   hitMark: number;
+  /** 怪獣討伐モード: 怪獣の状態 */
+  boss: { name: string; hp: number; maxHp: number; x: number; z: number; enraged: boolean; warn: string } | null;
+  /** 怪獣討伐モードの結果 */
+  result: '' | 'win' | 'lose';
 }
 
 // ===== CPUの強さ調整 =====
@@ -214,6 +221,11 @@ export class Game {
   perfN = 0;
   audio: AudioContext | null = null;
   fighterId = 0;
+  /** 怪獣討伐モードの怪獣 */
+  kaiju: Kaiju | null = null;
+  result: '' | 'win' | 'lose' = '';
+  /** 攻撃ごとの通し番号（CPUがよけるかどうかの抽選に使う） */
+  kaijuSerial = 0;
 
   constructor(
     public canvas: HTMLCanvasElement,
@@ -223,7 +235,7 @@ export class Game {
     public mode: GameMode = 'normal',
   ) {
     this.onHud = onHud;
-    this.totalPlayers = mode === 'br100' ? BR_PLAYERS : Math.max(2, Math.min(MAX_PLAYERS, Math.round(totalPlayers) || 8));
+    this.totalPlayers = mode === 'br100' ? BR_PLAYERS : mode === 'kaiju' ? KAIJU_PLAYERS : Math.max(2, Math.min(MAX_PLAYERS, Math.round(totalPlayers) || 8));
     this.scene.add(this.projGroup);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
@@ -394,6 +406,7 @@ export class Game {
       skillAnim: 0,
       elimAt: 0,
       killedBy: '',
+      kdmg: 0,
       nameplate: null,
       plateKey: '',
       contactCd: new Map(),
@@ -726,7 +739,17 @@ export class Game {
       if (f.isPlayer) f.yaw = this.camYaw;
       return;
     }
-    // 自動エイム
+    // 自動エイム（怪獣討伐モードは怪獣の足元へ）
+    if (this.kaiju) {
+      const k = this.kaiju;
+      const pt = k.alive ? k.nearestPoint(f.pos, 5) : null;
+      const yaw0 = f.isPlayer ? this.camYaw : f.yaw;
+      if (pt && Math.hypot(pt.x - f.pos.x, pt.z - f.pos.z) < 9) {
+        const a = Math.atan2(pt.x - f.pos.x, pt.z - f.pos.z);
+        f.yaw = !f.isPlayer || Math.abs(angDiff(yaw0, a)) < 1.2 ? a : yaw0;
+      } else if (f.isPlayer) f.yaw = this.camYaw;
+      return;
+    }
     const tgt = this.nearestEnemy(f, 5, f.isPlayer ? 1.1 : 0.9, f.isPlayer ? this.camYaw : f.yaw);
     if (tgt) f.yaw = Math.atan2(tgt.pos.x - f.pos.x, tgt.pos.z - f.pos.z);
     else if (f.isPlayer) f.yaw = this.camYaw;
@@ -765,7 +788,10 @@ export class Game {
     const reach = 2.0 + Math.min(1.1, height * 0.55) + (kind === 'smash' ? 1.3 : kind === 'splash' ? 4.0 : 0);
     const cone = kind === 'smash' ? 1.4 : kind === 'splash' ? 0.5 : 0.95;
     let hits = 0;
-    for (const o of this.fighters) {
+    if (this.kaiju) {
+      // 協力戦: 味方には当たらず、怪獣の足・尻尾など低い部分に当たる
+      if (this.kaijuMelee(f, kind === 'combo' ? atk * 1.1 : kind === 'splash' ? atk * 0.9 : atk, reach + 0.6, cone + 0.35)) hits++;
+    } else for (const o of this.fighters) {
       if (o === f || !o.alive) continue;
       const dx = o.pos.x - f.pos.x,
         dz = o.pos.z - f.pos.z;
@@ -834,7 +860,7 @@ export class Game {
       const dir = cam.getWorldDirection(new THREE.Vector3());
       let best: THREE.Vector3 | null = null,
         ba = 0.11;
-      for (const o of this.fighters) {
+      for (const o of this.kaiju ? [] : this.fighters) {
         if (o === f || !o.alive) continue;
         const c = new THREE.Vector3(o.pos.x, o.pos.y + o.char.height * 0.6, o.pos.z);
         const v = c.clone().sub(cam.position);
@@ -848,9 +874,27 @@ export class Game {
       if (best) aim = best;
       else {
         const far = r.range + this.camDist;
-        const hit = this.world.raycast(cam.position, dir, far);
-        aim = cam.position.clone().addScaledVector(dir, Math.min(hit, far));
+        let hit = Math.min(this.world.raycast(cam.position, dir, far), far);
+        // 怪獣の体（球の集まり）に視線が当たればそこを狙う
+        if (this.kaiju?.alive) {
+          for (const sph of this.kaiju.spheres) {
+            const oc = sph.c.clone().sub(cam.position);
+            const t = oc.dot(dir);
+            if (t < 0) continue;
+            const d2 = oc.lengthSq() - t * t;
+            if (d2 > sph.r * sph.r) continue;
+            const th = t - Math.sqrt(sph.r * sph.r - d2);
+            if (th > 0 && th < hit) hit = th;
+          }
+        }
+        aim = cam.position.clone().addScaledVector(dir, hit);
       }
+    } else if (this.kaiju) {
+      aim = this.kaiju.nearestPoint(muzzle).clone();
+      const e = (Math.random() - 0.5) * 2 * CPU_AIM_ERR;
+      const rel = aim.clone().sub(muzzle);
+      rel.applyAxisAngle(new THREE.Vector3(0, 1, 0), e);
+      aim = muzzle.clone().add(rel);
     } else {
       const o = f.ai.target;
       aim = o ? new THREE.Vector3(o.pos.x, o.pos.y + o.char.height * 0.6, o.pos.z) : muzzle.clone().addScaledVector(fwd, 10);
@@ -1018,6 +1062,25 @@ export class Game {
           alive = false;
           break;
         }
+        if (this.kaiju) {
+          const k = this.kaiju;
+          if (k.alive && !p.hit.has(-1) && k.contains(p.pos, 0.15)) {
+            p.hit.add(-1);
+            this.kaijuHurt(this.critRollK(p.src, p.dmg), p.src);
+            this.addFx(p.pos, p.r.proj === 'water' || p.r.proj === 'balloon' ? 0x8ad8ff : 0xfff2b0, 0.15, 3, 0.25);
+            if (p.r.kind === 'boomerang' && !p.back) {
+              p.back = true;
+              p.vel.multiplyScalar(-0.6);
+              continue;
+            }
+            if (!p.r.pierce) {
+              this.projImpact(p, null);
+              alive = false;
+              break;
+            }
+          }
+          continue;
+        }
         for (const o of this.near(p.pos.x, p.pos.z, nearBuf)) {
           if (!o.alive || o === p.src || p.hit.has(o.id)) continue;
           const dx = p.pos.x - o.pos.x,
@@ -1103,7 +1166,11 @@ export class Game {
     const r = p.r;
     if (r.splash) {
       this.addFx(p.pos, 0x6ac8ff, 0.3, r.splash * 2.6, 0.4);
-      for (const o of this.fighters) {
+      if (this.kaiju?.alive && !p.hit.has(-1) && this.kaiju.contains(p.pos, r.splash)) {
+        this.kaijuHurt(p.dmg * 0.6, p.src);
+        p.hit.add(-1);
+      }
+      for (const o of this.kaiju ? [] : this.fighters) {
         if (!o.alive || o === p.src || o === direct) continue;
         const d = Math.hypot(o.pos.x - p.pos.x, o.pos.z - p.pos.z);
         if (d > r.splash || Math.abs(o.pos.y + 0.9 - p.pos.y) > 2.5) continue;
@@ -1118,6 +1185,8 @@ export class Game {
 
   hurt(t: Fighter, dmg: number, src: Fighter | null, o: { direct?: boolean; knock?: number; dir?: number[]; ranged?: boolean } = {}) {
     if (!t.alive || this.phase !== 'main') return;
+    // 怪獣討伐モードは協力戦: 味方どうしのダメージは無し
+    if (this.mode === 'kaiju' && src && src !== t) return;
     if (o.direct && src && !src.isPlayer && t.isPlayer) {
       // CPUからの連続攻撃でハメられないよう、被弾後は短い無敵＋ダメージ軽減
       if (t.guardT > 0) return;
@@ -1354,6 +1423,10 @@ export class Game {
       f.ai.target = null;
     });
     this.camYaw = 0;
+    if (this.mode === 'kaiju') {
+      this.spawnKaiju();
+      return;
+    }
     this.addFeed(this.mode === 'br100' ? '💯 100人バトル本編開始！ 舞台は『新東京』。10分間、Tコインを集めて生き残れ！' : '本編開始！ 舞台は『新東京』。10分間、Tコインを集めて生き残れ！', 'info');
     this.addFeed('⚠ 凶器を握ると即アウト。収納内の「凶器」に注意。B：ショップ', 'warn');
     this.beep(440, 0.3, 'sawtooth', 0.06);
@@ -1362,11 +1435,26 @@ export class Game {
   checkEnd() {
     if (this.phase !== 'main') return;
     const alive = this.fighters.filter((f) => f.alive);
+    if (this.mode === 'kaiju') {
+      if (alive.length === 0) this.endMatch();
+      return;
+    }
     if (alive.length <= 1) this.endMatch();
   }
   endMatch() {
     if (this.phase === 'ended') return;
     this.phase = 'ended';
+    if (this.mode === 'kaiju') {
+      const k = this.kaiju;
+      this.result = k && !k.alive ? 'win' : 'lose';
+      const rank = [...this.fighters].sort((a, b) => b.kdmg - a.kdmg);
+      this.place = rank.indexOf(this.player) + 1;
+      this.winner = `${rank[0].name}（⚔${Math.round(rank[0].kdmg)}）`;
+      k?.hideWarn();
+      this.addFeed(this.result === 'win' ? `🎉 討伐成功！ MVP：${this.winner}` : this.fighters.some((f) => f.alive) ? '⌛ 時間切れ… 怪獣は街の奥へ去っていった' : '💀 全滅… 討伐失敗', this.result === 'win' ? 'good' : 'bad');
+      document.exitPointerLock?.();
+      return;
+    }
     const rank = [...this.fighters].sort((a, b) =>
       a.alive === b.alive ? b.coins - a.coins || b.elimAt - a.elimAt : a.alive ? -1 : 1,
     );
@@ -1374,6 +1462,415 @@ export class Game {
     this.place = rank.indexOf(this.player) + 1;
     this.addFeed(`試合終了！ 優勝：${this.winner}`, 'info');
     document.exitPointerLock?.();
+  }
+
+  // ====== 100人怪獣討伐モード ======
+  spawnKaiju() {
+    const k = new Kaiju(this.totalPlayers * KAIJU_HP_PER_PLAYER);
+    // 参加者の重心から一番遠い交差点の近くに出現（すぐには襲われない）
+    let cx = 0,
+      cz = 0;
+    for (const f of this.fighters) {
+      cx += f.pos.x;
+      cz += f.pos.z;
+    }
+    cx /= this.fighters.length;
+    cz /= this.fighters.length;
+    const rc = CITY.RCS.filter((v) => Math.abs(v) <= 160);
+    let best = { x: 0, z: 0 },
+      bd = -1;
+    for (const x of rc)
+      for (const z of rc) {
+        if (Math.abs(z - CITY.RIVER_Z) < 30) continue;
+        const d = Math.hypot(x - cx, z - cz) - Math.hypot(x, z) * 0.5;
+        if (d > bd) {
+          bd = d;
+          best = { x, z };
+        }
+      }
+    k.pos.set(best.x, Math.max(-1, this.world.terrain(best.x, best.z)), best.z);
+    k.yaw = Math.atan2(cx - best.x, cz - best.z);
+    this.scene.add(k.root, k.warn, k.warnFill);
+    k.update(0);
+    this.kaiju = k;
+    this.addFeed(`🦖 100人怪獣討伐 開始！ 『${k.name}』が新東京に出現！ 全員で協力して倒せ！`, 'info');
+    this.addFeed('赤い円・帯は怪獣の攻撃予告。光ったら逃げろ！ 味方の攻撃は当たらない。', 'warn');
+    this.addFeed('⚠ 凶器を握ると即アウト。B：ショップで回復を買える', 'warn');
+    this.beep(70, 1.2, 'sawtooth', 0.09);
+    this.shake = 0.6;
+  }
+
+  /** みのりの会心（怪獣用） */
+  critRollK(f: Fighter, dmg: number) {
+    if (f.char.id !== 'minori' || Math.random() >= MINORI.critRate) return dmg;
+    if (f.isPlayer) this.addFeed(`💥 会心の一撃！ ${Math.round(dmg * MINORI.critMult)}ダメージ`, 'good');
+    return dmg * MINORI.critMult;
+  }
+
+  /** 近接攻撃が怪獣の低い部位（足・すね・尻尾の先）に届くか */
+  kaijuMelee(f: Fighter, atk: number, reach: number, cone: number): boolean {
+    const k = this.kaiju;
+    if (!k || !k.alive) return false;
+    for (const sp of k.spheres) {
+      const low = sp.c.y - sp.r - f.pos.y;
+      if (low > 2.4) continue;
+      const dx = sp.c.x - f.pos.x,
+        dz = sp.c.z - f.pos.z;
+      const d = Math.hypot(dx, dz) - sp.r;
+      if (d > reach) continue;
+      if (d > 0.8 && Math.abs(angDiff(f.yaw, Math.atan2(dx, dz))) > cone) continue;
+      this.kaijuHurt(this.critRollK(f, atk), f);
+      this.addFx(new THREE.Vector3(f.pos.x + dx * 0.5, f.pos.y + 1.2, f.pos.z + dz * 0.5), 0xffe0a0, 0.15, 3, 0.2);
+      return true;
+    }
+    return false;
+  }
+
+  kaijuHurt(dmg: number, src: Fighter) {
+    const k = this.kaiju;
+    if (!k || !k.alive || this.phase !== 'main') return;
+    k.hp -= dmg;
+    src.kdmg += dmg;
+    // 被弾の光り: 自分の攻撃ははっきり、味方の攻撃はうっすら
+    k.flashT = src.isPlayer ? 0.16 : Math.max(k.flashT, 0.05);
+    if (src.isPlayer) {
+      this.hitMark = 0.25;
+      this.beep(260, 0.06, 'sawtooth', 0.05);
+    }
+    if (k.hp <= 0) {
+      k.hp = 0;
+      k.alive = false;
+      k.state = 'dead';
+      k.stT = 0;
+      k.hideWarn();
+      k.play('death', 0.3, 0.6);
+      this.shake = 0.8;
+      this.addFeed(`🎉 ${src.name}のとどめの一撃！ ${k.name}を討伐した！`, 'good');
+      this.beep(90, 1.0, 'sawtooth', 0.08);
+    }
+  }
+
+  /** 道路沿いに進む次の目標地点 */
+  kaijuWaypoint(k: Kaiju, tx: number, tz: number): { x: number; z: number } {
+    const rc = CITY.RCS;
+    const near = (v: number) => rc.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a), rc[0]);
+    const kx = near(k.pos.x),
+      kz = near(k.pos.z);
+    const onV = Math.abs(k.pos.x - kx) < 4,
+      onH = Math.abs(k.pos.z - kz) < 4;
+    const gx = near(tx),
+      gz = near(tz);
+    // 目標が近ければ道を外れて直接向かう
+    if (Math.hypot(tx - k.pos.x, tz - k.pos.z) < 30) return { x: tx, z: tz };
+    if (!onV && !onH) return Math.abs(k.pos.x - kx) < Math.abs(k.pos.z - kz) ? { x: kx, z: k.pos.z } : { x: k.pos.x, z: kz };
+    if (onV && Math.abs(k.pos.z - gz) > 3) return { x: kx, z: gz };
+    if (onH && Math.abs(k.pos.x - gx) > 3) return { x: gx, z: kz };
+    if (onV) return { x: kx, z: gz };
+    return { x: gx, z: kz };
+  }
+
+  /** 怪獣の思考と攻撃 */
+  kaijuTick(dt: number) {
+    const k = this.kaiju!;
+    if (this.phase !== 'main') {
+      k.update(dt);
+      return;
+    }
+    k.stT += dt;
+    if (k.state === 'dead') {
+      k.update(dt);
+      if (k.stT > 3.2) this.endMatch();
+      return;
+    }
+    if (!k.enraged && k.hp < k.maxHp * 0.5) {
+      k.enraged = true;
+      this.addFeed(`🔥 ${k.name}が怒り狂った！ 動きが速くなるぞ！`, 'bad');
+      this.shake = 0.6;
+      this.beep(60, 1.0, 'sawtooth', 0.08);
+    }
+    const S = k.height / 24;
+    const rage = k.enraged ? 1.25 : 1;
+    const fwd = new THREE.Vector2(Math.sin(k.yaw), Math.cos(k.yaw));
+    // ターゲット（一番近い生存者）
+    k.repathT -= dt;
+    let tgt = this.fighters.find((f) => f.id === k.targetId && f.alive) || null;
+    if (!tgt || k.repathT <= 0) {
+      k.repathT = 1.2;
+      let bd = Infinity;
+      for (const f of this.fighters) {
+        if (!f.alive) continue;
+        const d = (f.pos.x - k.pos.x) ** 2 + (f.pos.z - k.pos.z) ** 2;
+        if (d < bd) {
+          bd = d;
+          tgt = f;
+        }
+      }
+      k.targetId = tgt ? tgt.id : -1;
+    }
+    const R_BITE = 7.5 * S,
+      BITE_OFF = 12.5 * S,
+      R_STOMP = 12 * S,
+      CH_LEN = 46 * S,
+      CH_W = 11 * S;
+    const hitList = (test: (f: Fighter) => boolean) => this.fighters.filter((f) => f.alive && f.pos.y < k.pos.y + 7 && test(f));
+    const startAtk = (a: KaijuAtk) => {
+      k.state = 'windup';
+      k.atk = a;
+      k.stT = 0;
+      k.hitDone = false;
+      this.kaijuSerial++;
+      const w = KAIJU_ATK[a].windup / rage;
+      if (a === 'bite') k.play('attack', 0.2, 1.17 * 0.5 / w);
+      else if (a === 'stomp') k.play('jump', 0.2, 1.46 * 0.72 / w);
+      else k.play('idle', 0.3, 2.2);
+      const dPlayer = Math.hypot(this.player.pos.x - k.pos.x, this.player.pos.z - k.pos.z);
+      if (dPlayer < 60) this.beep(a === 'stomp' ? 90 : 140, 0.25, 'square', 0.05);
+    };
+    if (k.state === 'appear') {
+      k.play('idle');
+      if (k.stT > 2.5) {
+        k.state = 'move';
+        k.stT = 0;
+      }
+    } else if (k.state === 'move') {
+      k.atkCd -= dt * rage;
+      let moving = false;
+      if (tgt) {
+        const dx = tgt.pos.x - k.pos.x,
+          dz = tgt.pos.z - k.pos.z;
+        const d = Math.hypot(dx, dz);
+        const aim = Math.atan2(dx, dz);
+        const ad = angDiff(k.yaw, aim);
+        // 攻撃の選択
+        if (k.atkCd <= 0) {
+          const bc = { x: k.pos.x + fwd.x * BITE_OFF, z: k.pos.z + fwd.y * BITE_OFF };
+          const nStomp = hitList((f) => Math.hypot(f.pos.x - k.pos.x, f.pos.z - k.pos.z) < R_STOMP).length;
+          const nBite = hitList((f) => Math.hypot(f.pos.x - bc.x, f.pos.z - bc.z) < R_BITE).length;
+          if (nBite >= 1 && (nStomp < 3 || Math.random() < 0.45)) startAtk('bite');
+          else if (nStomp >= 3 || (nStomp >= 1 && Math.random() < 0.5)) startAtk('stomp');
+          else if (d > 24 * S && d < CH_LEN * 1.1 && Math.abs(ad) < 0.3 && Math.random() < 0.6) startAtk('charge');
+        }
+        if (k.state === 'move') {
+          // 道路沿いに移動
+          const wp = this.kaijuWaypoint(k, tgt.pos.x, tgt.pos.z);
+          const wx = wp.x - k.pos.x,
+            wz = wp.z - k.pos.z;
+          const wd = Math.hypot(wx, wz);
+          const want = d < 9 * S ? aim : Math.atan2(wx, wz);
+          const turn = angDiff(k.yaw, want);
+          k.yaw += clamp(turn, -0.9 * rage * dt, 0.9 * rage * dt);
+          if (d > 9 * S && wd > 0.5 && Math.abs(turn) < 1.2) {
+            const sp = 5.2 * S * rage;
+            k.pos.x += Math.sin(k.yaw) * sp * dt;
+            k.pos.z += Math.cos(k.yaw) * sp * dt;
+            moving = true;
+            k.play('walk', 0.3, (sp / (5.2 * S)) * 0.9);
+          }
+        }
+      }
+      if (!moving && k.state === 'move') k.play('idle', 0.3);
+    } else if (k.state === 'windup') {
+      const a = k.atk!;
+      const w = KAIJU_ATK[a].windup / rage;
+      const t = Math.min(1, k.stT / w);
+      if (a === 'bite') k.showWarn('circle', k.pos.x + fwd.x * BITE_OFF, k.pos.z + fwd.y * BITE_OFF, R_BITE, 0, 0, t);
+      else if (a === 'stomp') k.showWarn('circle', k.pos.x, k.pos.z, R_STOMP, 0, 0, t);
+      else k.showWarn('band', k.pos.x + fwd.x * CH_LEN * 0.5, k.pos.z + fwd.y * CH_LEN * 0.5, CH_LEN, CH_W, k.yaw, t);
+      if (k.stT >= w) {
+        k.hideWarn();
+        k.state = 'attack';
+        k.stT = 0;
+        const info = KAIJU_ATK[a];
+        const hit = (f: Fighter, fromX: number, fromZ: number) => {
+          const dx = f.pos.x - fromX,
+            dz = f.pos.z - fromZ;
+          const l = Math.hypot(dx, dz) || 1;
+          this.hurt(f, info.dmg, null, { knock: info.knock, dir: [dx / l, dz / l] });
+          if (f.isPlayer) this.addFeed(`🦖 ${info.name}をくらった！ ${info.dmg}ダメージ`, 'bad');
+          if (!f.alive) f.killedBy = `${k.name}の${info.name}`;
+        };
+        const pd = Math.hypot(this.player.pos.x - k.pos.x, this.player.pos.z - k.pos.z);
+        if (a === 'bite') {
+          const bc = { x: k.pos.x + fwd.x * BITE_OFF, z: k.pos.z + fwd.y * BITE_OFF };
+          for (const f of hitList((f) => Math.hypot(f.pos.x - bc.x, f.pos.z - bc.z) < R_BITE)) hit(f, k.pos.x, k.pos.z);
+          if (pd < 50) this.shake = Math.max(this.shake, 0.3);
+        } else if (a === 'stomp') {
+          for (const f of hitList((f) => Math.hypot(f.pos.x - k.pos.x, f.pos.z - k.pos.z) < R_STOMP)) hit(f, k.pos.x, k.pos.z);
+          this.addFx(new THREE.Vector3(k.pos.x, k.pos.y + 0.5, k.pos.z), 0xd8c8a0, 2, R_STOMP / 2, 0.5);
+          if (pd < 80) this.shake = Math.max(this.shake, 0.7 * (1 - pd / 90));
+          if (pd < 80) this.beep(55, 0.4, 'sawtooth', 0.08);
+        } else {
+          k.chargeDir.copy(fwd);
+          k.chargeLeft = CH_LEN;
+          k.chargeHit.clear();
+          k.play('run', 0.15, 1.3);
+        }
+      }
+    } else if (k.state === 'attack') {
+      if (k.atk === 'charge' && k.chargeLeft > 0) {
+        const sp = 22 * S * rage;
+        const step = Math.min(k.chargeLeft, sp * dt);
+        k.pos.x += k.chargeDir.x * step;
+        k.pos.z += k.chargeDir.y * step;
+        k.chargeLeft -= step;
+        const info = KAIJU_ATK.charge;
+        // 体の前半分にいる人をはね飛ばす
+        for (const f of this.near(k.pos.x + k.chargeDir.x * 6 * S, k.pos.z + k.chargeDir.y * 6 * S, nearBuf).concat(this.near(k.pos.x + k.chargeDir.x * 10 * S, k.pos.z + k.chargeDir.y * 10 * S, []))) {
+          if (!f.alive || k.chargeHit.has(f.id)) continue;
+          const rx = f.pos.x - k.pos.x,
+            rz = f.pos.z - k.pos.z;
+          const along = rx * k.chargeDir.x + rz * k.chargeDir.y;
+          const side = -rx * k.chargeDir.y + rz * k.chargeDir.x;
+          if (along < -4 * S || along > 13 * S || Math.abs(side) > CH_W / 2) continue;
+          k.chargeHit.add(f.id);
+          const sd = side >= 0 ? 1 : -1;
+          this.hurt(f, info.dmg, null, { knock: info.knock, dir: [-k.chargeDir.y * sd * 0.8 + k.chargeDir.x * 0.6, k.chargeDir.x * sd * 0.8 + k.chargeDir.y * 0.6] });
+          if (f.isPlayer) this.addFeed(`🦖 ${info.name}をくらった！ ${info.dmg}ダメージ`, 'bad');
+        }
+        const pd = Math.hypot(this.player.pos.x - k.pos.x, this.player.pos.z - k.pos.z);
+        if (pd < 60) this.shake = Math.max(this.shake, 0.15);
+        if (k.chargeLeft <= 0) k.stT = 0;
+      } else if (k.stT > 0.7 / rage) {
+        k.state = 'recover';
+        k.stT = 0;
+        k.play('idle', 0.4);
+      }
+    } else if (k.state === 'recover') {
+      if (k.stT > 0.8 / rage) {
+        k.state = 'move';
+        k.stT = 0;
+        k.atkCd = KAIJU_ATK[k.atk || 'bite'].cd;
+        k.atk = null;
+      }
+    }
+    // 街の外には出ない・高さは地面に合わせる
+    const lim = CITY.EXT - 18;
+    k.pos.x = clamp(k.pos.x, -lim, lim);
+    k.pos.z = clamp(k.pos.z, -lim, lim);
+    k.pos.y += (Math.max(-1.5, this.world.terrain(k.pos.x, k.pos.z)) - k.pos.y) * Math.min(1, dt * 4);
+    k.update(dt);
+    // 足元の人は押し出す（体をすり抜けない）
+    for (const sp of k.spheres) {
+      if (sp.c.y - sp.r - k.pos.y > 2) continue;
+      for (const f of this.near(sp.c.x, sp.c.z, nearBuf)) {
+        if (!f.alive) continue;
+        const dx = f.pos.x - sp.c.x,
+          dz = f.pos.z - sp.c.z;
+        const d = Math.hypot(dx, dz);
+        const minD = sp.r + R;
+        if (d < minD && d > 0.001 && f.pos.y < sp.c.y + sp.r) {
+          f.pos.x = sp.c.x + (dx / d) * minD;
+          f.pos.z = sp.c.z + (dz / d) * minD;
+        }
+      }
+    }
+  }
+
+  /** 怪獣の攻撃予告の範囲内なら、逃げる向き（外向き）を返す */
+  kaijuDanger(x: number, z: number): { x: number; z: number } | null {
+    const k = this.kaiju;
+    if (!k || k.state !== 'windup' || !k.atk) return null;
+    const S = k.height / 24;
+    const fwd = { x: Math.sin(k.yaw), z: Math.cos(k.yaw) };
+    if (k.atk === 'stomp' || k.atk === 'bite') {
+      const cx = k.atk === 'bite' ? k.pos.x + fwd.x * 12.5 * S : k.pos.x,
+        cz = k.atk === 'bite' ? k.pos.z + fwd.z * 12.5 * S : k.pos.z;
+      const r = (k.atk === 'bite' ? 7.5 : 12) * S + 2;
+      const dx = x - cx,
+        dz = z - cz;
+      const d = Math.hypot(dx, dz);
+      return d < r ? { x: dx / (d || 1), z: dz / (d || 1) } : null;
+    }
+    const rx = x - k.pos.x,
+      rz = z - k.pos.z;
+    const along = rx * fwd.x + rz * fwd.z,
+      side = -rx * fwd.z + rz * fwd.x;
+    if (along < -5 || along > 48 * S || Math.abs(side) > 7.5 * S) return null;
+    const sd = side >= 0 ? 1 : -1;
+    return { x: -fwd.z * sd, z: fwd.x * sd };
+  }
+
+  /** CPU: 怪獣討伐モードの行動。戻り値は移動速度 */
+  aiKaiju(f: Fighter, dt: number): number {
+    const ai = f.ai;
+    const k = this.kaiju!;
+    // 予告の範囲内なら逃げる（よけるかどうかは攻撃ごとに抽選）
+    const dg = this.kaijuDanger(f.pos.x, f.pos.z);
+    if (dg && (f.id * 7 + this.kaijuSerial * 13) % 100 < 80) {
+      ai.mode = 'dodge';
+      ai.tx = f.pos.x + dg.x * 8;
+      ai.tz = f.pos.z + dg.z * 8;
+      return 6.2;
+    }
+    if (!k.alive) {
+      ai.mode = 'idle';
+      ai.tx = f.pos.x;
+      ai.tz = f.pos.z;
+      return 0;
+    }
+    const hasWeapon = f.inv.some((i) => !i.def.heal && !i.def.weapon);
+    if (ai.thinkT <= 0) {
+      ai.thinkT = 0.5 + Math.random() * 0.4;
+      // 武器が無いCPUは近くの日用品を拾いに行く
+      if (!hasWeapon && f.inv.length < f.slotMax - 1) {
+        let bp: Pickup | null = null,
+          bd = 70 * 70;
+        for (const p of this.pickups) {
+          if (p.taken || p.kind !== 'item' || p.def!.weapon) continue;
+          const d = (p.pos.x - f.pos.x) ** 2 + (p.pos.z - f.pos.z) ** 2;
+          if (d < bd) {
+            bd = d;
+            bp = p;
+          }
+        }
+        if (bp) {
+          ai.mode = 'loot';
+          ai.tx = bp.pos.x;
+          ai.tz = bp.pos.z;
+          return 5.2;
+        }
+      }
+      ai.mode = 'kfight';
+    }
+    if (ai.mode === 'loot') return 5.2;
+    ai.mode = 'kfight';
+    const rg = this.held(f)?.def.ranged;
+    const pt = k.nearestPoint(f.pos, rg ? Infinity : 5);
+    const dx = pt.x - f.pos.x,
+      dz = pt.z - f.pos.z;
+    const d = Math.hypot(dx, dz);
+    const aim = Math.atan2(dx, dz);
+    // 一人ひとり違う角度から囲む
+    const slot = f.id * 2.399;
+    if (rg) {
+      const want = clamp(rg.range * 0.6, 8, 16);
+      f.yaw += angDiff(f.yaw, aim) * Math.min(1, dt * 6);
+      if (ai.atkCd <= 0 && f.atkT <= 0 && d < rg.range * 0.9 && Math.abs(angDiff(f.yaw, aim)) < 0.4) {
+        const from = new THREE.Vector3(f.pos.x, f.pos.y + 1.3, f.pos.z);
+        if (this.clearLine(from, pt)) {
+          this.startAttack(f, f.spCd <= 0 && Math.random() < CPU_SPECIAL_RATE);
+          ai.atkCd = rg.rate + CPU_RANGED_CD[0] + Math.random() * CPU_RANGED_CD[1];
+        } else ai.atkCd = 0.4;
+      }
+      ai.tx = pt.x - Math.sin(aim + Math.sin(slot) * 0.6) * want;
+      ai.tz = pt.z - Math.cos(aim + Math.sin(slot) * 0.6) * want;
+      return Math.abs(d - want) < 3 ? 0 : CPU_CHASE_SPEED;
+    }
+    // 近接: 足元まで近づいて殴る
+    const reachD = d - (k.spheres.find((s) => s.c === pt)?.r ?? 2);
+    if (reachD < 2.4) {
+      f.yaw += angDiff(f.yaw, aim) * Math.min(1, dt * 7);
+      if (ai.atkCd <= 0 && f.atkT <= 0 && Math.abs(angDiff(f.yaw, aim)) < 0.6) {
+        this.startAttack(f, !!this.held(f) && f.spCd <= 0 && Math.random() < CPU_SPECIAL_RATE);
+        ai.atkCd = CPU_ATK_CD[0] + Math.random() * CPU_ATK_CD[1];
+      }
+      ai.tx = f.pos.x;
+      ai.tz = f.pos.z;
+      return 0;
+    }
+    ai.tx = pt.x + Math.sin(slot) * 1.5;
+    ai.tz = pt.z + Math.cos(slot) * 1.5;
+    return CPU_CHASE_SPEED;
   }
 
   // ====== 更新 ======
@@ -1419,6 +1916,7 @@ export class Game {
     this.playerInput(dt);
     for (const f of this.fighters) this.updateFighter(f, dt);
     this.combatTick(dt);
+    if (this.kaiju) this.kaijuTick(dt);
     // ピックアップ
     this.pickupTick(dt);
     this.updatePickups(dt, true);
@@ -1795,7 +2293,9 @@ export class Game {
         });
         if (bi >= 0) this.equip(f, bi);
       }
-      if (ai.thinkT <= 0) {
+      if (this.kaiju) {
+        speed = this.aiKaiju(f, dt);
+      } else if (ai.thinkT <= 0) {
         ai.thinkT = 0.4 + Math.random() * 0.4;
         // ターゲット探索
         let best: Fighter | null = null,
@@ -1963,7 +2463,7 @@ export class Game {
       }
     }
     if (f.atkT > 0 && f.atkKind === 'special') speed = 0;
-    this.moveFighter(f, dx * (speed > 0 ? 1 : 0), dz * (speed > 0 ? 1 : 0), speed, dt, ai.mode !== 'fight');
+    this.moveFighter(f, dx * (speed > 0 ? 1 : 0), dz * (speed > 0 ? 1 : 0), speed, dt, ai.mode !== 'fight' && ai.mode !== 'kfight');
   }
 
   // ====== カメラ ======
@@ -2179,9 +2679,13 @@ export class Game {
       skillState = `CT ${p.skillCd.toFixed(0)}s`;
       skillFrac = 1 - p.skillCd / act.cd;
     }
-    const ranking = [...this.fighters]
-      .sort((a, b) => (a.alive === b.alive ? b.coins - a.coins : a.alive ? -1 : 1))
-      .map((f) => ({ name: f.name, coins: f.coins, alive: f.alive, me: f === p }));
+    const ranking = this.mode === 'kaiju'
+      ? [...this.fighters].sort((a, b) => b.kdmg - a.kdmg).map((f) => ({ name: f.name, coins: Math.round(f.kdmg), alive: f.alive, me: f === p }))
+      : [...this.fighters]
+          .sort((a, b) => (a.alive === b.alive ? b.coins - a.coins : a.alive ? -1 : 1))
+          .map((f) => ({ name: f.name, coins: f.coins, alive: f.alive, me: f === p }));
+    const k = this.kaiju;
+    const boss = k ? { name: k.name, hp: Math.max(0, k.hp), maxHp: k.maxHp, x: k.pos.x - this.camFocus().x, z: k.pos.z - this.camFocus().z, enraged: k.enraged, warn: k.state === 'windup' && k.atk ? KAIJU_ATK[k.atk].name : '' } : null;
     const dots: HudState['dots'] = [];
     const c = this.camFocus();
     for (const o of this.fighters) if (o !== p && o.alive && Math.hypot(o.pos.x - c.x, o.pos.z - c.z) < 70) dots.push({ x: o.pos.x - c.x, z: o.pos.z - c.z, e: true, c: false });
@@ -2226,14 +2730,17 @@ export class Game {
       inWater: !!(this.world.water && this.world.water.test(p.pos.x, p.pos.z) && p.pos.y < this.world.water.y),
       locked: this.locked,
       loading: this.loading,
+      boss,
+      result: this.result,
     });
   }
   emptyHud(): HudState {
-    return { phase: 'prep', timeLeft: 0, hp: 100, maxHp: 100, coins: 0, slotMax: 10, inv: [], eq: -1, skillName: '', skillState: '', skillReady: false, skillFrac: 0, spFrac: 0, toggle: false, alive: true, aliveCount: 0, total: 0, ranking: [], feed: [], prompt: '', hurt: 0, specName: '', spectating: '', freeCam: false, px: 0, pz: 0, yaw: 0, dots: [], shop: [], winner: '', place: 0, inWater: false, locked: false, loading: '', mode: this.mode, ranged: false, hitMark: 0 };
+    return { phase: 'prep', timeLeft: 0, hp: 100, maxHp: 100, coins: 0, slotMax: 10, inv: [], eq: -1, skillName: '', skillState: '', skillReady: false, skillFrac: 0, spFrac: 0, toggle: false, alive: true, aliveCount: 0, total: 0, ranking: [], feed: [], prompt: '', hurt: 0, specName: '', spectating: '', freeCam: false, px: 0, pz: 0, yaw: 0, dots: [], shop: [], winner: '', place: 0, inWater: false, locked: false, loading: '', mode: this.mode, ranged: false, hitMark: 0, boss: null, result: '' };
   }
 
   dispose() {
     this.disposed = true;
+    this.kaiju?.dispose();
     cancelAnimationFrame(this.raf);
     this.renderer.dispose();
   }

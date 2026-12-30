@@ -18,9 +18,9 @@ export interface HitSphere {
 
 /** 攻撃ごとの性能（予兆の時間・ダメージ・範囲） */
 export const KAIJU_ATK: Record<KaijuAtk, { windup: number; dmg: number; knock: number; cd: number; name: string }> = {
-  bite: { windup: 1.05, dmg: 30, knock: 9, cd: 2.2, name: 'かみつき' },
-  stomp: { windup: 1.15, dmg: 22, knock: 11, cd: 3.0, name: '大地踏み' },
-  charge: { windup: 1.3, dmg: 18, knock: 10, cd: 4.0, name: '突進' },
+  bite: { windup: 1.1, dmg: 24, knock: 9, cd: 3.0, name: 'かみつき' },
+  stomp: { windup: 1.2, dmg: 16, knock: 11, cd: 3.8, name: '大地踏み' },
+  charge: { windup: 1.3, dmg: 14, knock: 10, cd: 5.0, name: '突進' },
 };
 
 export class Kaiju {
@@ -99,9 +99,7 @@ export class Kaiju {
         this.mats.push(mm);
         // ローポリの角を目立たなくするため法線をなめらかに
         if (mesh.geometry.attributes.normal) {
-          const g = mesh.geometry.clone();
-          g.computeVertexNormals();
-          mesh.geometry = g;
+          mesh.geometry = smoothNormals(mesh.geometry);
         }
       });
       this.mixer = new THREE.AnimationMixer(m);
@@ -154,8 +152,8 @@ export class Kaiju {
     inner.add(this.model);
     this.root.add(inner);
     // 予兆の床表示（赤い円や帯。だんだん塗りつぶされる）
-    const wm = new THREE.MeshBasicMaterial({ color: 0xff3020, transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide });
-    const fm = new THREE.MeshBasicMaterial({ color: 0xff2010, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide });
+    const wm = new THREE.MeshBasicMaterial({ color: 0xff3020, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide });
+    const fm = new THREE.MeshBasicMaterial({ color: 0xff2010, transparent: true, opacity: 0.45, depthWrite: false, side: THREE.DoubleSide });
     this.warn = new THREE.Mesh(new THREE.CircleGeometry(1, 40), wm);
     this.warnFill = new THREE.Mesh(new THREE.CircleGeometry(1, 40), fm);
     for (const w of [this.warn, this.warnFill]) {
@@ -185,7 +183,7 @@ export class Kaiju {
     this.root.rotation.y = this.yaw;
     this.mixer?.update(dt);
     this.flashT = Math.max(0, this.flashT - dt);
-    const fl = this.flashT > 0 ? this.flashT * 2.2 : this.enraged ? 0.12 + Math.sin(performance.now() / 160) * 0.06 : 0;
+    const fl = this.flashT > 0 ? this.flashT * 1.6 : this.enraged ? 0.12 + Math.sin(performance.now() / 160) * 0.06 : 0;
     for (const m of this.mats) m.emissive.setRGB(fl, fl * 0.15, fl * 0.05);
     this.root.updateMatrixWorld(true);
     if (this.bones.length) {
@@ -247,6 +245,47 @@ export class Kaiju {
     this.warnFill.removeFromParent();
     this.mixer?.stopAllAction();
   }
+}
+
+/** 同じ位置の頂点の法線を平均して、角ばった面をなめらかに見せる（形やボーンの重みは変えない） */
+function smoothNormals(src: THREE.BufferGeometry): THREE.BufferGeometry {
+  const g = src.clone();
+  const pos = g.attributes.position;
+  const n = pos.count;
+  const idx = g.index;
+  const tri = idx ? idx.count / 3 : n / 3;
+  const key = (i: number) => `${Math.round(pos.getX(i) * 1000)},${Math.round(pos.getY(i) * 1000)},${Math.round(pos.getZ(i) * 1000)}`;
+  const acc = new Map<string, THREE.Vector3>();
+  const a = new THREE.Vector3(),
+    b = new THREE.Vector3(),
+    c = new THREE.Vector3();
+  const vi = (t: number, k: number) => (idx ? idx.getX(t * 3 + k) : t * 3 + k);
+  for (let t = 0; t < tri; t++) {
+    const i0 = vi(t, 0),
+      i1 = vi(t, 1),
+      i2 = vi(t, 2);
+    a.fromBufferAttribute(pos, i0);
+    b.fromBufferAttribute(pos, i1);
+    c.fromBufferAttribute(pos, i2);
+    const fn = c.clone().sub(b).cross(a.clone().sub(b)); // 面積で重み付け
+    for (const i of [i0, i1, i2]) {
+      const k = key(i);
+      const v = acc.get(k);
+      if (v) v.add(fn);
+      else acc.set(k, fn.clone());
+    }
+  }
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const v = acc.get(key(i));
+    if (!v) continue;
+    const l = v.length() || 1;
+    out[i * 3] = v.x / l;
+    out[i * 3 + 1] = v.y / l;
+    out[i * 3 + 2] = v.z / l;
+  }
+  g.setAttribute('normal', new THREE.BufferAttribute(out, 3));
+  return g;
 }
 
 let scaleTex: THREE.Texture | null = null;
