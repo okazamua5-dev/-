@@ -4,7 +4,7 @@ import { buildHomeCenter } from './homecenter';
 import { buildCity, CITY } from './city';
 import { makeRig, setHeld, pose, Rig, PoseState } from './character';
 import { itemTemplate } from './props';
-import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, KAIJU_HP_PER_PLAYER, MINORI, ItemDef, CharDef, RangedDef } from './data';
+import { ITEMS, WEAPONS, HEALS, BIWA, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, KAIJU_HP_PER_PLAYER, MINORI, ItemDef, CharDef, RangedDef } from './data';
 import { Kaiju, KAIJU_ATK, kaijuSpecies, type KaijuAtk, type KaijuSpecies, type Zone } from './kaiju';
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
@@ -49,7 +49,7 @@ export interface Fighter {
   onGround: boolean;
   atkT: number;
   atkDur: number;
-  atkKind: 'swing' | 'special' | 'spin' | 'punch';
+  atkKind: 'swing' | 'special' | 'spin' | 'punch' | 'shake' | 'side';
   atkHit: number;
   atkSpecial: boolean;
   spCd: number;
@@ -60,6 +60,15 @@ export interface Fighter {
   dotDps: number;
   dotSrc: Fighter | null;
   slowT: number;
+  /** 琵琶湖クッキーの移動速度アップ: 残り秒数と上がる割合 */
+  spdT: number;
+  spdK: number;
+  /** 琵琶湖クッキーの箱が当たった: 移動速度ダウンの残り秒数と倍率 */
+  boxSlowT: number;
+  boxSlowK: number;
+  /** 柔軟剤が当たった: 防御力ダウンの残り秒数と割合 */
+  defT: number;
+  defK: number;
   pend: { src: Fighter; t: number } | null;
   hitT: number;
   deadT: number;
@@ -99,6 +108,9 @@ interface Projectile {
   hit: Set<number>;
   back: boolean;
   t: number;
+  /** カーブする投げ物: ベジェ曲線 p0→p1→p2 を dur 秒で飛ぶ */
+  bz?: { p0: THREE.Vector3; p1: THREE.Vector3; p2: THREE.Vector3; t: number; dur: number };
+  def: ItemDef;
 }
 /** 着弾エフェクト */
 interface Fx {
@@ -107,7 +119,15 @@ interface Fx {
   dur: number;
   grow: number;
 }
-export type GameMode = 'normal' | 'br100' | 'kaiju';
+export type GameMode = 'normal' | 'br100' | 'kaiju' | 'trial';
+/** 消費して使うアイテム（回復・琵琶湖クッキー） */
+const isFood = (d: ItemDef) => !!(d.heal || d.speedBuff);
+/** 噴き出すしぶき（見た目だけ） */
+interface Drop {
+  m: THREE.Mesh;
+  v: THREE.Vector3;
+  life: number;
+}
 export interface HudState {
   phase: 'prep' | 'main' | 'ended';
   timeLeft: number;
@@ -115,7 +135,7 @@ export interface HudState {
   maxHp: number;
   coins: number;
   slotMax: number;
-  inv: { name: string; attr: string; type: string; dur: number; maxDur: number; atk: number; special: string; heal: number; model: string; color: number; ranged: boolean }[];
+  inv: { name: string; attr: string; type: string; dur: number; maxDur: number; atk: number; special: string; heal: number; buff: number; model: string; color: number; ranged: boolean }[];
   eq: number;
   skillName: string;
   skillState: string;
@@ -152,6 +172,10 @@ export interface HudState {
   boss: { name: string; hp: number; maxHp: number; x: number; z: number; enraged: boolean; warn: string } | null;
   /** 怪獣討伐モードの結果 */
   result: '' | 'win' | 'lose';
+  /** 移動速度アップなどの効果 */
+  buffs: { icon: string; label: string; t: number; good: boolean }[];
+  /** 試遊モードのアイテム名 */
+  trialName: string;
 }
 
 // ===== CPUの強さ調整 =====
@@ -170,6 +194,9 @@ const R = 0.34;
 const HGT = 1.75;
 const STEP = 0.5;
 const G = 24;
+
+/** 新東京は一度作ったら使い回す（試遊モードから本編へ移っても作り直さない） */
+let trialCity: World | null = null;
 
 export class Game {
   renderer: THREE.WebGLRenderer;
@@ -244,10 +271,11 @@ export class Game {
     public totalPlayers = 8,
     public mode: GameMode = 'normal',
     kaijuKey = 'random',
+    public trialDef: ItemDef | null = null,
   ) {
     this.onHud = onHud;
     this.species = kaijuSpecies(kaijuKey);
-    this.totalPlayers = mode === 'br100' ? BR_PLAYERS : mode === 'kaiju' ? KAIJU_PLAYERS : Math.max(2, Math.min(MAX_PLAYERS, Math.round(totalPlayers) || 8));
+    this.totalPlayers = mode === 'trial' ? 4 : mode === 'br100' ? BR_PLAYERS : mode === 'kaiju' ? KAIJU_PLAYERS : Math.max(2, Math.min(MAX_PLAYERS, Math.round(totalPlayers) || 8));
     this.scene.add(this.projGroup);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
@@ -292,6 +320,10 @@ export class Game {
       this.loading = `3Dモデルを読み込み中… ${d}/${t}`;
       this.emitHud();
     });
+    if (this.mode === 'trial') {
+      await this.initTrial();
+      return;
+    }
     if (this.mode === 'kaiju') {
       this.loading = `${this.species.name}を呼び出し中…`;
       this.emitHud();
@@ -304,7 +336,8 @@ export class Game {
     this.loading = '新東京を建設中…';
     this.emitHud();
     await tick();
-    this.city = buildCity();
+    // 試遊モードで作った街があれば使い回す
+    this.city = trialCity ?? (trialCity = buildCity());
     this.loading = 'キャラクターを準備中…';
     this.emitHud();
     await tick();
@@ -336,6 +369,10 @@ export class Game {
     this.loading = '';
     if (this.autoSkipPrep) this.skipPrep();
     else this.addFeed('ホームセンターに到着！ 3分以内に日用品を集めよう。P：準備をスキップ', 'info');
+    this.startLoop();
+  }
+
+  startLoop() {
     this.last = performance.now();
     const loop = (t: number) => {
       if (this.disposed) return;
@@ -348,6 +385,108 @@ export class Game {
       this.adaptQuality(raw);
     };
     this.raf = requestAnimationFrame(loop);
+  }
+
+  // ====== 図鑑の試遊モード ======
+  trialRefill = 0;
+  /** 練習相手が左右に歩く基準位置 */
+  trialAnchors = new Map<number, { x: number; z: number; dx: number; dz: number; side: number }>();
+  async initTrial() {
+    const tick = () => new Promise((r) => setTimeout(r, 30));
+    this.loading = '試遊ステージを準備中…';
+    this.emitHud();
+    await tick();
+    this.city = trialCity ?? (trialCity = buildCity());
+    this.hc = this.city;
+    const pc = CHARS.find((c) => c.id === this.charId) || CHARS[0];
+    this.player = this.makeFighter(pc, 'あなた', true);
+    for (let i = 0; i < 3; i++) {
+      const c = CHARS[(CHARS.indexOf(pc) + 1 + i) % CHARS.length];
+      const f = this.makeFighter(c, `練習相手${i + 1}`, false);
+      f.coins = 0;
+    }
+    this.scene.add(this.city.group);
+    this.world = this.city;
+    this.setupWorldLighting();
+    // スタート地点から一番ひらけた向きを選んで、練習相手をその先に並べる
+    const s = this.city.starts[0];
+    const p = this.player;
+    p.pos.set(s.x, 0.2, s.z);
+    let bestYaw = 0,
+      bestD = -1;
+    for (let k = 0; k < 16; k++) {
+      const yaw = (k / 16) * Math.PI * 2;
+      const d = this.world.raycast(new THREE.Vector3(s.x, 1.2, s.z), new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)), 30);
+      if (d > bestD + 0.5) {
+        bestD = d;
+        bestYaw = yaw;
+      }
+    }
+    const fx = Math.sin(bestYaw),
+      fz = Math.cos(bestYaw);
+    const far = Math.min(16, Math.max(7, bestD - 3));
+    const spots = [
+      [far * 0.45, -2.2],
+      [far * 0.7, 2.2],
+      [far, 0],
+    ];
+    this.fighters.slice(1).forEach((f, i) => {
+      const [fw, sd] = spots[i];
+      const x = s.x + fx * fw + fz * sd,
+        z = s.z + fz * fw - fx * sd;
+      f.pos.set(x, 0.2, z);
+      f.yaw = bestYaw + Math.PI;
+      this.trialAnchors.set(f.id, { x, z, dx: fz, dz: -fx, side: i % 2 ? 1 : -1 });
+    });
+    p.yaw = bestYaw;
+    this.camYaw = bestYaw;
+    this.phase = 'main';
+    this.tLeft = 0;
+    this.trialGive();
+    const d = this.trialDef;
+    this.addFeed(`🧪 試遊モード：${d ? d.name : '素手'}`, 'info');
+    this.addFeed(d?.weapon ? '試遊モードでは凶器を握ってもアウトになりません。' : '練習相手はやられてもすぐ復活します。', 'info');
+    this.loading = '';
+    this.startLoop();
+  }
+  /** 試遊するアイテムを持たせる（使い切ったら少し待って補充） */
+  trialGive() {
+    const d = this.trialDef;
+    const p = this.player;
+    if (!d || !p) return;
+    if (p.inv.length >= p.slotMax) p.inv.pop();
+    p.inv.push({ def: d, dur: d.maxDur });
+    if (d.heal) p.hp = Math.max(1, Math.round(p.maxHp * 0.4));
+    if (!isFood(d)) {
+      p.eq = p.inv.length - 1;
+      this.refreshHeld(p);
+    }
+  }
+  trialTick(dt: number) {
+    const d = this.trialDef;
+    if (d && !this.player.inv.some((i) => i.def === d)) {
+      this.trialRefill += dt;
+      if (this.trialRefill > 1.2) {
+        this.trialRefill = 0;
+        this.trialGive();
+      }
+    }
+    // 練習相手は左右に行ったり来たりするだけ（攻撃してこない）
+    for (const f of this.fighters) {
+      if (f.isPlayer) continue;
+      const a = this.trialAnchors.get(f.id);
+      if (!a) continue;
+      const tx = a.x + a.dx * a.side * 2.6,
+        tz = a.z + a.dz * a.side * 2.6;
+      const dx = tx - f.pos.x,
+        dz = tz - f.pos.z;
+      const dd = Math.hypot(dx, dz);
+      if (dd < 0.3) a.side = -a.side;
+      this.moveFighter(f, dx / (dd || 1), dz / (dd || 1), 1.6, dt, false);
+      const p = this.player;
+      f.yaw += angDiff(f.yaw, Math.atan2(p.pos.x - f.pos.x, p.pos.z - f.pos.z)) * Math.min(1, dt * 4);
+      f.ai.atkCd = 99;
+    }
   }
 
   /** 1秒ごとの平均フレーム時間を見て描画解像度を自動調整（重い端末でもなめらかに） */
@@ -415,6 +554,12 @@ export class Game {
       dotDps: 0,
       dotSrc: null,
       slowT: 0,
+      spdT: 0,
+      spdK: 0,
+      boxSlowT: 0,
+      boxSlowK: 1,
+      defT: 0,
+      defK: 0,
       pend: null,
       hitT: 0,
       deadT: 0,
@@ -443,7 +588,8 @@ export class Game {
 
   updatePlate(f: Fighter) {
     if (!f.nameplate) return;
-    const key = `${Math.ceil(f.hp / 5)}|${f.coins}|${f.alive}`;
+    const icons = `${f.spdT > 0 ? '💨' : ''}${f.boxSlowT > 0 ? '🐢' : ''}${f.defT > 0 ? '🧴' : ''}`;
+    const key = `${Math.ceil(f.hp / 5)}|${f.coins}|${f.alive}|${icons}`;
     if (key === f.plateKey) return;
     f.plateKey = key;
     const mat = f.nameplate.material as THREE.SpriteMaterial;
@@ -457,7 +603,7 @@ export class Game {
     g.fillStyle = '#fff';
     g.font = 'bold 20px sans-serif';
     g.textAlign = 'center';
-    g.fillText(`${f.name.slice(0, 14)}  🪙${f.coins}`, 128, 24);
+    g.fillText(this.mode === 'trial' ? `${icons}${f.name}` : `${icons}${f.name.slice(0, 14)}  🪙${f.coins}`, 128, 24);
     g.fillStyle = '#333';
     g.fillRect(12, 38, 232, 16);
     g.fillStyle = f.hp > 50 ? '#3adc5a' : f.hp > 25 ? '#f0c020' : '#e03030';
@@ -477,7 +623,9 @@ export class Game {
     for (const s of spawns.slice(0, cap)) {
       if (kind === 'city' && !rng.chance(0.9)) continue;
       const weapon = rng.chance(kind === 'hc' ? 0.07 : 0.09);
-      const def = weapon ? rng.pick(WEAPONS) : rng.pick(ITEMS);
+      // 琵琶湖シリーズはエリアで拾う限定。ふつうのクッキーほど出やすい
+      const biwa = !weapon && rng.chance(0.03);
+      const def = weapon ? rng.pick(WEAPONS) : biwa ? BIWA[rng.pick([0, 0, 0, 0, 1, 1, 2, 3, 3, 3])] : rng.pick(ITEMS);
       this.pickups.push({ kind: 'item', def, dur: def.maxDur, value: 0, pos: new THREE.Vector3(s.x, s.y, s.z), obj: null, taken: false, shelf: s.kind === 'shelf', yaw: rng.range(0, 6.28), born: 0, lift: 0 });
     }
     if (kind === 'city') {
@@ -680,9 +828,26 @@ export class Game {
       }
       return;
     }
+    if (it.def.speedBuff) {
+      // 琵琶湖クッキー: 食べると一定時間 移動速度アップ。強い方を残して時間はリセット
+      const b = it.def.speedBuff;
+      if (f.spdT <= 0 || b.k >= f.spdK) f.spdK = b.k;
+      f.spdT = b.dur;
+      f.inv.splice(slot, 1);
+      if (f.eq >= f.inv.length) f.eq = -1;
+      if (f.eq > slot) f.eq--;
+      this.refreshHeld(f);
+      this.addFx(new THREE.Vector3(f.pos.x, f.pos.y + 1, f.pos.z), 0xffd890, 0.3, 3, 0.4);
+      if (f.isPlayer) {
+        this.addFeed(`🍪 ${it.def.name}を食べた！ ${b.dur}秒間 移動速度+${Math.round(b.k * 100)}%`, 'good');
+        this.beep(990, 0.12, 'triangle', 0.06);
+        this.beep(1320, 0.18, 'sine', 0.04);
+      }
+      return;
+    }
     f.eq = slot;
     this.refreshHeld(f);
-    if (it.def.weapon && this.phase === 'main') {
+    if (it.def.weapon && this.phase === 'main' && this.mode !== 'trial') {
       // 凶器を握った瞬間に即アウト
       this.addFeed(`${f.name}は凶器「${it.def.name}」を握った！ 即アウト！`, 'bad');
       this.eliminate(f, null, '凶器を使用');
@@ -714,6 +879,64 @@ export class Game {
     obj.position.set(0, -grip, 0).applyQuaternion(obj.quaternion);
   }
 
+  /** 振り終わったらボトルの口を前に向けて中身を噴き出す */
+  sprayHeld(f: Fighter, obj: THREE.Object3D, def: ItemDef, dt: number) {
+    const ud = itemTemplate(def).userData as { grip: number; height: number; maxY: number };
+    const u = f.atkKind === 'shake' ? f.atkT : 0;
+    if (u < 0.5 || u > 0.92) {
+      obj.quaternion.identity();
+      obj.position.set(0, -ud.grip, 0);
+      return;
+    }
+    const parent = obj.parent;
+    if (!parent) return;
+    parent.updateWorldMatrix(true, false);
+    const pq = parent.getWorldQuaternion(new THREE.Quaternion());
+    // ボトルの上(+Y)を、向いている方向の少し上へ。小刻みに震わせる
+    const jit = Math.sin(this.clock * 70) * 0.05;
+    const want = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2 - 0.1 + jit, f.yaw + jit * 0.6, 0, 'YXZ'));
+    obj.quaternion.copy(pq.invert().multiply(want));
+    obj.position.set(0, -ud.grip, 0).applyQuaternion(obj.quaternion);
+    // しぶき（見た目だけ。遠くの人のぶんは出さない）
+    const c = this.camera.position;
+    if ((f.pos.x - c.x) ** 2 + (f.pos.z - c.z) ** 2 > 50 * 50) return;
+    obj.updateWorldMatrix(true, false);
+    const tip = new THREE.Vector3(0, ud.maxY / def.scale, 0).applyMatrix4(obj.matrixWorld);
+    const dir = new THREE.Vector3(0, 1, 0).transformDirection(obj.matrixWorld);
+    const n = Math.min(6, Math.ceil(dt * 160));
+    const mat = def.defDown ? this.softMat : this.waterMat;
+    for (let i = 0; i < n; i++) {
+      if (this.drops.length > 260) break;
+      const m = new THREE.Mesh(this.dropGeo, mat);
+      m.position.copy(tip);
+      const v = dir
+        .clone()
+        .add(new THREE.Vector3((Math.random() - 0.5) * 0.28, (Math.random() - 0.5) * 0.22, (Math.random() - 0.5) * 0.28))
+        .normalize()
+        .multiplyScalar((f.atkSpecial ? 12 : 9) + Math.random() * 3);
+      m.scale.setScalar(0.7 + Math.random() * 0.8);
+      this.projGroup.add(m);
+      this.drops.push({ m, v, life: 0.35 + Math.random() * 0.25 });
+    }
+  }
+  drops: Drop[] = [];
+  dropGeo = new THREE.SphereGeometry(0.035, 6, 4);
+  waterMat = new THREE.MeshStandardMaterial({ color: 0x9adcff, roughness: 0.05, transparent: true, opacity: 0.75, depthWrite: false });
+  softMat = new THREE.MeshStandardMaterial({ color: 0xf6b0dc, roughness: 0.2, transparent: true, opacity: 0.8, depthWrite: false });
+  dropTick(dt: number) {
+    for (let i = this.drops.length - 1; i >= 0; i--) {
+      const d = this.drops[i];
+      d.life -= dt;
+      d.v.y -= 9.8 * dt;
+      d.m.position.addScaledVector(d.v, dt);
+      if (d.life <= 0) {
+        this.projGroup.remove(d.m);
+        this.drops[i] = this.drops[this.drops.length - 1];
+        this.drops.pop();
+      }
+    }
+  }
+
   dmgMult(f: Fighter, def: ItemDef) {
     let m = 1;
     if (f.char.id === 'takeshi' && f.toggle && def.attr === '硬') m *= 1.05;
@@ -726,19 +949,30 @@ export class Game {
     if (!f.alive || f.atkT > 0 || this.phase !== 'main') return;
     const it = this.held(f);
     const rg = it?.def.ranged;
+    // 落ちて拾い直せる投げ物（琵琶湖クッキーの箱）は必殺技なし
+    if (rg?.drop) special = false;
     if (special) {
       if (!it || f.spCd > 0) return;
       const k = it.def.special.kind;
       f.atkSpecial = true;
       f.atkKind = k === 'smash' ? 'special' : k === 'combo' ? 'spin' : 'punch';
       f.atkDur = k === 'smash' ? 1.0 : k === 'combo' ? 0.9 : 0.7;
-      if (rg) f.atkKind = rg.kind === 'shot' || rg.kind === 'stream' || rg.kind === 'spread' ? 'punch' : 'swing';
+      if (rg) f.atkKind = rg.kind === 'shot' || rg.kind === 'stream' || rg.kind === 'spread' ? 'punch' : rg.curve === 'h' ? 'side' : 'swing';
+      if (it.def.motion === 'shake') {
+        f.atkKind = 'shake';
+        f.atkDur = 1.2;
+      }
       f.spCd = 6;
       if (f.isPlayer) this.addFeed(`必殺技！ ${it.def.special.name}`, 'good');
     } else if (rg) {
       f.atkSpecial = false;
-      f.atkKind = rg.kind === 'shot' || rg.kind === 'stream' || rg.kind === 'spread' ? 'punch' : 'swing';
+      f.atkKind = rg.kind === 'shot' || rg.kind === 'stream' || rg.kind === 'spread' ? 'punch' : rg.curve === 'h' ? 'side' : 'swing';
       f.atkDur = rg.rate;
+    } else if (it?.def.motion === 'shake') {
+      // ミネラルウォーター・柔軟剤: 思い切り振ってから中身を噴き出す
+      f.atkSpecial = false;
+      f.atkKind = 'shake';
+      f.atkDur = 1.0;
     } else {
       f.atkSpecial = false;
       f.atkKind = it ? 'swing' : 'punch';
@@ -802,8 +1036,14 @@ export class Game {
     if (f.char.id === 'kusa' && Math.random() < 0.5) atk *= 1.02;
     if (f.atkSpecial && it) atk *= it.def.special.power;
     const height = it ? (itemTemplate(it.def).userData as { height: number }).height : 0;
-    const reach = 2.0 + Math.min(1.1, height * 0.55) + (kind === 'smash' ? 1.3 : kind === 'splash' ? 4.0 : 0);
-    const cone = kind === 'smash' ? 1.4 : kind === 'splash' ? 0.5 : 0.95;
+    const shake = it?.def.motion === 'shake';
+    let reach = 2.0 + Math.min(1.1, height * 0.55) + (kind === 'smash' ? 1.3 : kind === 'splash' ? 4.0 : 0);
+    let cone = kind === 'smash' ? 1.4 : kind === 'splash' ? 0.5 : 0.95;
+    if (shake) {
+      // 噴き出した中身が前に飛ぶ
+      reach = kind === 'splash' ? 6.5 : 4.6;
+      cone = 0.42;
+    }
     let hits = 0;
     if (this.kaiju) {
       // 協力戦: 味方には当たらず、怪獣の足・尻尾など低い部分に当たる
@@ -824,6 +1064,13 @@ export class Game {
       if (kind === 'splash') dmg = atk * 0.5;
       dmg = this.critRoll(f, o, dmg);
       this.hurt(o, dmg, f, { direct: true, knock: kind === 'smash' ? 9 : kind === 'combo' ? 3 : 5, dir: [dx / (d || 1), dz / (d || 1)] });
+      const dd = it?.def.defDown;
+      if (dd && o.alive) {
+        o.defT = Math.max(o.defT, dd.dur);
+        o.defK = dd.k;
+        if (f.isPlayer) this.addFeed(`🧴 ${o.name}の防御力ダウン！`, 'good');
+        else if (o.isPlayer) this.addFeed(`🧴 柔軟剤をかけられた！ ${dd.dur}秒間 防御力ダウン`, 'bad');
+      }
       if (kind === 'splash') {
         o.dotT = 4;
         o.dotDps = 5 + atk * 0.1;
@@ -835,19 +1082,22 @@ export class Game {
     if (it && f.atkHit === 0) {
       // 耐久消費 (ヒットごとに1回)
       it.dur -= f.atkSpecial ? 3 : 1;
-      if (it.dur <= 0) {
-        const nm = it.def.name;
-        f.inv.splice(f.eq, 1);
-        f.eq = -1;
-        this.refreshHeld(f);
-        if (f.isPlayer) this.addFeed(`${nm}が壊れた！`, 'warn');
-      }
+      // 噴き出すモーションの途中で消えないよう、振り終わってから使い切りにする
+      if (it.dur <= 0 && !shake) this.breakHeld(f, `${it.def.name}が壊れた！`);
     }
     if (hits && f.isPlayer) {
       this.beep(220, 0.08, 'sawtooth', 0.06);
       this.shake = Math.max(this.shake, kind === 'smash' ? 0.35 : 0.12);
     }
     f.atkHit++;
+  }
+
+  breakHeld(f: Fighter, msg: string) {
+    if (f.eq < 0) return;
+    f.inv.splice(f.eq, 1);
+    f.eq = -1;
+    this.refreshHeld(f);
+    if (f.isPlayer) this.addFeed(msg, 'warn');
   }
 
   /** みのり常時スキル「会心の一撃」: 2%でダメージ1.5倍 */
@@ -943,8 +1193,33 @@ export class Game {
     let dmg = it.def.atk * this.dmgMult(f, it.def);
     if (f.char.id === 'kusa' && Math.random() < 0.5) dmg *= 1.02;
     if (sp) dmg *= it.def.special.power * 0.7;
+    if (r.fixedDmg) {
+      dmg = r.fixedDmg;
+      n = 1;
+    }
     const baseYaw = Math.atan2(rel.x, rel.z);
-    for (let i = 0; i < n; i++) {
+    if (r.curve) {
+      // 浮き輪は縦、ドーナツ浮き輪は横に大きくカーブして狙った場所へ
+      const dist = Math.min(r.range, Math.max(3, rel.length()));
+      const dir = rel.clone().normalize();
+      const side = new THREE.Vector3(dir.z, 0, -dir.x).normalize();
+      for (let i = 0; i < n; i++) {
+        const k = n > 1 ? i / (n - 1) - 0.5 : 0;
+        const d = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), k * 2 * Math.max(fan, 0.2));
+        const p2 = muzzle.clone().addScaledVector(d, dist);
+        const p1 = muzzle.clone().lerp(p2, 0.5);
+        if (r.curve === 'v') p1.y += dist * 0.62;
+        else {
+          const sgn = n > 1 ? (i % 2 ? 1 : -1) : f.isPlayer ? 1 : Math.random() < 0.5 ? 1 : -1;
+          p1.addScaledVector(side, sgn * dist * 0.5);
+          p1.y += dist * 0.08;
+        }
+        const dur = (dist * (r.curve === 'v' ? 1.45 : 1.3)) / r.speed;
+        const bz = { p0: muzzle.clone(), p1, p2, t: 0, dur };
+        const vel = p1.clone().sub(muzzle).multiplyScalar(2 / dur);
+        this.spawnProj(f, it.def, r, muzzle, vel, dmg, bz);
+      }
+    } else for (let i = 0; i < n; i++) {
       let yaw = baseYaw,
         pitch = ang;
       if (n > 1) {
@@ -959,14 +1234,14 @@ export class Game {
     // 弾数（耐久）
     it.dur -= sp ? 3 : 1;
     if (it.dur <= 0) {
-      const nm = it.def.name;
-      f.inv.splice(f.eq, 1);
-      f.eq = -1;
-      this.refreshHeld(f);
-      if (f.isPlayer) this.addFeed(`${nm}を使い切った！`, 'warn');
+      if (r.drop) {
+        f.inv.splice(f.eq, 1);
+        f.eq = -1;
+        this.refreshHeld(f);
+      } else this.breakHeld(f, `${it.def.name}を使い切った！`);
     }
     if (f.isPlayer) {
-      const pitchBy: Record<string, number> = { band: 900, pebble: 520, dart: 700, bean: 1100, disc: 380, boomerang: 300, paper: 620, balloon: 260, water: 1400 };
+      const pitchBy: Record<string, number> = { band: 900, pebble: 520, dart: 700, bean: 1100, disc: 380, boomerang: 300, paper: 620, balloon: 260, water: 1400, ring: 340, box: 240 };
       this.beep(pitchBy[r.proj] ?? 600, 0.05, r.proj === 'water' ? 'sine' : 'triangle', 0.04);
       this.shake = Math.max(this.shake, sp ? 0.18 : 0.05);
     }
@@ -983,7 +1258,7 @@ export class Game {
   projTpl = new Map<string, THREE.Object3D>();
   /** 弾の見た目（種類ごとに共有ジオメトリ） */
   projObj(def: ItemDef, r: RangedDef): THREE.Object3D {
-    const key = ['disc', 'boomerang', 'paper', 'balloon'].includes(r.proj) ? `${r.proj}:${def.id}` : r.proj;
+    const key = ['disc', 'boomerang', 'paper', 'balloon', 'ring', 'box'].includes(r.proj) ? `${r.proj}:${def.id}` : r.proj;
     let t = this.projTpl.get(key);
     if (!t) {
       const M = (c: number, o: Partial<THREE.MeshStandardMaterialParameters> = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5, ...o });
@@ -1008,7 +1283,12 @@ export class Game {
         const box = new THREE.Box3().setFromObject(src);
         const c = box.getCenter(new THREE.Vector3());
         src.position.sub(c);
-        g.add(src);
+        if (r.proj === 'ring') {
+          // 回転用に一段かませる（外側=進む向き、内側=回転）
+          const spin = new THREE.Group();
+          spin.add(src);
+          g.add(spin);
+        } else g.add(src);
       }
       t = g;
       this.projTpl.set(key, t);
@@ -1016,7 +1296,7 @@ export class Game {
     return t.clone();
   }
 
-  spawnProj(f: Fighter, def: ItemDef, r: RangedDef, from: THREE.Vector3, vel: THREE.Vector3, dmg: number) {
+  spawnProj(f: Fighter, def: ItemDef, r: RangedDef, from: THREE.Vector3, vel: THREE.Vector3, dmg: number, bz?: Projectile['bz']) {
     if (this.projs.length > 500) {
       const old = this.projs.shift()!;
       this.projGroup.remove(old.obj);
@@ -1024,8 +1304,8 @@ export class Game {
     const obj = this.projObj(def, r);
     obj.position.copy(from);
     this.projGroup.add(obj);
-    const life = r.kind === 'boomerang' ? 3.2 : (r.range / r.speed) * 2 + 0.6;
-    this.projs.push({ obj, pos: from.clone(), vel, dmg, src: f, r, life, dist: 0, hit: new Set(), back: false, t: 0 });
+    const life = bz ? bz.dur + 2 : r.kind === 'boomerang' ? 3.2 : (r.range / r.speed) * 2 + 0.6;
+    this.projs.push({ obj, pos: from.clone(), vel, dmg, src: f, r, life, dist: 0, hit: new Set(), back: false, t: 0, bz, def });
   }
 
   /** 弾の移動と当たり判定 */
@@ -1053,7 +1333,18 @@ export class Game {
             }
             p.vel.lerp(to.normalize().multiplyScalar(p.r.speed), Math.min(1, h * 5));
           }
-        } else p.vel.y -= p.r.grav * h;
+        } else if (p.bz && p.bz.t < 1) {
+          // カーブ: ベジェ曲線の接線方向に進む
+          const b = p.bz;
+          const t = b.t;
+          p.vel
+            .copy(b.p1)
+            .sub(b.p0)
+            .multiplyScalar(2 * (1 - t))
+            .add(b.p2.clone().sub(b.p1).multiplyScalar(2 * t))
+            .divideScalar(b.dur);
+          b.t += h / b.dur;
+        } else p.vel.y -= (p.bz ? 9.8 : p.r.grav) * h;
         const step = p.vel.clone().multiplyScalar(h);
         const len = step.length();
         if (len > 1e-5) {
@@ -1083,7 +1374,7 @@ export class Game {
           const k = this.kaiju;
           if (k.alive && !p.hit.has(-1) && k.contains(p.pos, 0.15)) {
             p.hit.add(-1);
-            this.kaijuHurt(this.critRollK(p.src, p.dmg), p.src);
+            this.kaijuHurt(p.r.fixedDmg ?? this.critRollK(p.src, p.dmg), p.src);
             this.addFx(p.pos, p.r.proj === 'water' || p.r.proj === 'balloon' ? 0x8ad8ff : 0xfff2b0, 0.15, 3, 0.25);
             if (p.r.kind === 'boomerang' && !p.back) {
               p.back = true;
@@ -1091,7 +1382,7 @@ export class Game {
               continue;
             }
             if (!p.r.pierce) {
-              this.projImpact(p, null);
+              if (!p.r.drop) this.projImpact(p, null);
               alive = false;
               break;
             }
@@ -1116,8 +1407,8 @@ export class Game {
       }
       if (alive) {
         p.life -= dt;
-        if (p.life <= 0 || (p.r.kind !== 'boomerang' && p.dist > p.r.range * 1.5)) {
-          if (p.r.splash) this.projImpact(p, null);
+        if (p.life <= 0 || (p.r.kind !== 'boomerang' && p.dist > p.r.range * (p.bz ? 2.4 : 1.5))) {
+          if (p.r.splash || p.r.drop) this.projImpact(p, null);
           alive = false;
         }
       }
@@ -1129,7 +1420,23 @@ export class Game {
       // 見た目
       const o = p.obj;
       o.position.copy(p.pos);
-      if (p.r.proj === 'disc') o.rotation.y += dt * 18;
+      if (p.r.proj === 'ring') {
+        // 縦カーブは車輪のように前へ回転、横カーブは平らに回りながら曲がる
+        o.rotation.set(0, Math.atan2(p.vel.x, p.vel.z), 0);
+        const sp = o.children[0];
+        if (sp) {
+          if (p.r.curve === 'v') {
+            sp.rotation.order = 'XYZ';
+            sp.rotation.set(p.t * 14, Math.PI / 2, 0);
+          } else {
+            sp.rotation.order = 'YXZ';
+            sp.rotation.set(Math.PI / 2 - 0.2, p.t * 16, 0);
+          }
+        }
+      } else if (p.r.proj === 'box') {
+        o.rotation.x += dt * 6;
+        o.rotation.y += dt * 3;
+      } else if (p.r.proj === 'disc') o.rotation.y += dt * 18;
       else if (p.r.proj === 'boomerang') o.rotation.y += dt * 24;
       else if (p.r.proj === 'paper' || p.r.proj === 'balloon' || p.r.proj === 'pebble' || p.r.proj === 'bean') {
         o.rotation.x += dt * 7;
@@ -1166,11 +1473,18 @@ export class Game {
 
   /** 弾が敵に当たった */
   projHit(p: Projectile, o: Fighter) {
-    const dmg = this.critRoll(p.src, o, p.dmg);
+    const dmg = p.r.fixedDmg ?? this.critRoll(p.src, o, p.dmg);
     const hl = Math.hypot(p.vel.x, p.vel.z) || 1;
-    const knock = p.r.proj === 'disc' || p.r.proj === 'boomerang' || p.r.proj === 'pebble' ? 3 : 1.5;
+    const knock = p.r.proj === 'disc' || p.r.proj === 'boomerang' || p.r.proj === 'pebble' || p.r.proj === 'ring' || p.r.proj === 'box' ? 3 : 1.5;
     this.hurt(o, dmg, p.src, { direct: true, knock, dir: [p.vel.x / hl, p.vel.z / hl], ranged: true });
     if (p.r.slow) o.slowT = Math.max(o.slowT, p.r.slow);
+    if (p.r.slowK && o.alive) {
+      // 琵琶湖クッキーの箱: 移動速度ダウン
+      o.boxSlowT = Math.max(o.boxSlowT, p.r.slowDur ?? 5);
+      o.boxSlowK = p.r.slowK;
+      if (p.src.isPlayer) this.addFeed(`📦 ${o.name}に命中！ 移動速度${Math.round((1 - p.r.slowK) * 100)}%ダウン`, 'good');
+      else if (o.isPlayer) this.addFeed(`📦 琵琶湖クッキーの箱が当たった！ 移動速度${Math.round((1 - p.r.slowK) * 100)}%ダウン`, 'bad');
+    }
     if (p.src.isPlayer) {
       this.hitMark = 0.25;
       this.beep(1500, 0.04, 'square', 0.035);
@@ -1181,6 +1495,15 @@ export class Game {
   /** 弾が止まった（範囲ダメージやエフェクト） */
   projImpact(p: Projectile, direct: Fighter | null) {
     const r = p.r;
+    if (r.drop && !direct) {
+      // 外れた投げ物は落ちた場所に置かれる
+      const x = p.pos.x,
+        z = p.pos.z;
+      const y = this.world.groundAt(x, z, p.pos.y + 0.2, 0.6);
+      this.pickups.push({ kind: 'item', def: p.def, dur: p.def.maxDur, value: 0, pos: new THREE.Vector3(x, Number.isFinite(y) ? y : p.pos.y, z), obj: null, taken: false, shelf: false, yaw: this.rng.range(0, 6.28), born: this.clock, lift: 0 });
+      this.addFx(p.pos, 0xfff2b0, 0.08, 2, 0.2);
+      return;
+    }
     if (r.splash) {
       this.addFx(p.pos, 0x6ac8ff, 0.3, r.splash * 2.6, 0.4);
       if (this.kaiju?.alive && !p.hit.has(-1) && this.kaiju.contains(p.pos, r.splash)) {
@@ -1217,7 +1540,10 @@ export class Game {
     }
     // みのり「ディスフィールド」: 発動中は被ダメージ10%軽減
     if (t.char.id === 'minori' && t.skillT > 0) dmg *= MINORI.guard;
+    // 柔軟剤で防御力ダウン中は被ダメージが増える
+    if (t.defT > 0) dmg *= 1 + t.defK;
     t.hp -= dmg;
+    if (this.mode === 'trial' && src && src !== t && src.isPlayer && dmg >= 0.5) this.addFeed(`🎯 ${t.name}に${Math.round(dmg)}ダメージ`, 'info');
     t.hitT = 1;
     if (t.isPlayer) {
       this.hurtFlash = Math.min(1, this.hurtFlash + dmg / 30 + 0.2);
@@ -1236,7 +1562,15 @@ export class Game {
       t.pend = { src, t: 0.7 };
       if (src.char.id === 'chaos' && false) return;
     }
-    if (t.hp <= 0) this.eliminate(t, src, src ? `${src.name}に倒された` : '力尽きた');
+    if (t.hp <= 0) {
+      if (this.mode === 'trial') {
+        // 試遊モードでは誰もアウトにならず、その場で全回復
+        t.hp = t.maxHp;
+        if (!t.isPlayer) this.addFeed(`💫 ${t.name}をKO！ すぐに復活`, 'good');
+        return;
+      }
+      this.eliminate(t, src, src ? `${src.name}に倒された` : '力尽きた');
+    }
   }
 
   eliminate(t: Fighter, killer: Fighter | null, why: string) {
@@ -1384,6 +1718,7 @@ export class Game {
 
   /** 図鑑に登録（初獲得ならお知らせ） */
   recordDex(d: ItemDef) {
+    if (this.mode === 'trial') return;
     if (addToCollection(d.id)) this.addFeed(`📖 図鑑に新登録：${d.name}`, 'good');
   }
 
@@ -1450,7 +1785,7 @@ export class Game {
   }
 
   checkEnd() {
-    if (this.phase !== 'main') return;
+    if (this.phase !== 'main' || this.mode === 'trial') return;
     const alive = this.fighters.filter((f) => f.alive);
     if (this.mode === 'kaiju') {
       if (alive.length === 0) this.endMatch();
@@ -1886,7 +2221,7 @@ export class Game {
       ai.tz = f.pos.z;
       return 0;
     }
-    const hasWeapon = f.inv.some((i) => !i.def.heal && !i.def.weapon);
+    const hasWeapon = f.inv.some((i) => !isFood(i.def) && !i.def.weapon);
     if (ai.thinkT <= 0) {
       ai.thinkT = 0.5 + Math.random() * 0.4;
       // 武器が無いCPUは近くの日用品を拾いに行く
@@ -1981,7 +2316,8 @@ export class Game {
     this.frameNo++;
     this.buildGrid();
     // フェーズ時間
-    if (this.phase !== 'ended') {
+    if (this.mode === 'trial') this.trialTick(dt);
+    else if (this.phase !== 'ended') {
       this.tLeft -= dt;
       if (this.tLeft <= 0) {
         if (this.phase === 'prep') this.startMain();
@@ -1989,7 +2325,7 @@ export class Game {
       }
     }
     for (const f of this.fighters) {
-      if (!f.isPlayer && f.alive && this.phase !== 'ended') this.aiUpdate(f, dt);
+      if (!f.isPlayer && f.alive && this.phase !== 'ended' && this.mode !== 'trial') this.aiUpdate(f, dt);
     }
     this.playerInput(dt);
     for (const f of this.fighters) this.updateFighter(f, dt);
@@ -2096,11 +2432,24 @@ export class Game {
     const slow = f.slowT > 0 ? 0.55 : 1;
     const water = this.world.water && this.world.water.test(f.pos.x, f.pos.z) && f.pos.y < this.world.water.y - 0.2 ? 0.6 : 1;
     const atkSlow = f.atkT > 0 ? (this.held(f)?.def.ranged ? 0.8 : 0.35) : 1;
-    const sp = speed * slow * water * atkSlow;
+    // 琵琶湖クッキーで速く、琵琶湖クッキーの箱が当たると遅く
+    const buff = (f.spdT > 0 ? 1 + f.spdK : 1) * (f.boxSlowT > 0 ? f.boxSlowK : 1);
+    const sp = speed * slow * water * atkSlow * buff;
     const moving = wx !== 0 || wz !== 0;
     if (moving) {
-      f.pos.x += wx * sp * dt;
-      f.pos.z += wz * sp * dt;
+      const d = sp * dt;
+      if (d > 0.3) {
+        // 速すぎて壁をすり抜けないよう細かく分けて押し戻す
+        const n = Math.ceil(d / 0.3);
+        for (let i = 0; i < n; i++) {
+          f.pos.x += (wx * d) / n;
+          f.pos.z += (wz * d) / n;
+          this.world.pushOut(f.pos, R, HGT, STEP);
+        }
+      } else {
+        f.pos.x += wx * d;
+        f.pos.z += wz * d;
+      }
       if (turn && f.atkT <= 0) {
         const ty = Math.atan2(wx, wz);
         f.yaw += angDiff(f.yaw, ty) * Math.min(1, dt * 14);
@@ -2142,6 +2491,9 @@ export class Game {
       }
     }
     f.slowT = Math.max(0, f.slowT - dt);
+    f.spdT = Math.max(0, f.spdT - dt);
+    f.boxSlowT = Math.max(0, f.boxSlowT - dt);
+    f.defT = Math.max(0, f.defT - dt);
     f.hitT = Math.max(0, f.hitT - dt * 3.5);
     f.guardT = Math.max(0, f.guardT - dt);
     if (f.skillAnim > 0) f.skillAnim += dt * 2.2;
@@ -2173,10 +2525,12 @@ export class Game {
         if (f.atkSpecial && this.held(f)?.def.special.kind === 'combo') {
           const n = Math.floor(u * 3.2);
           if (n > f.atkHit && n <= 3) this.doHit(f);
-        } else if (f.atkHit === 0 && u >= (k === 'special' ? 0.6 : k === 'punch' ? 0.35 : 0.46)) this.doHit(f);
+        } else if (f.atkHit === 0 && u >= (k === 'special' ? 0.6 : k === 'punch' ? 0.35 : k === 'shake' ? 0.52 : 0.46)) this.doHit(f);
         if (f.atkT >= 1) {
           f.atkT = 0;
           if (f.atkSpecial && f.atkHit === 0) this.doHit(f);
+          const hi = this.held(f);
+          if (hi && hi.def.motion === 'shake' && hi.dur <= 0) this.breakHeld(f, `${hi.def.name}を使い切った！`);
         }
       }
       // 継続スキル（カオス）
@@ -2215,6 +2569,7 @@ export class Game {
     if (vis && f.rig.held) {
       const hi = this.held(f);
       if (hi?.def.ranged) this.aimHeld(f, f.rig.held, hi.def);
+      else if (hi?.def.motion === 'shake') this.sprayHeld(f, f.rig.held, hi.def, dt);
     }
     if (f.nameplate) {
       // 名札は近くの人だけ（遠くの名札は読めないうえ描画回数が増える）
@@ -2251,6 +2606,7 @@ export class Game {
 
   combatTick(dt: number) {
     this.projTick(dt);
+    if (this.drops.length) this.dropTick(dt);
   }
 
   pickupTick(_dt: number) {
@@ -2371,12 +2727,17 @@ export class Game {
           if (aff.length) this.buy(f, aff[aff.length - 1].id);
         }
       }
+      // 琵琶湖クッキー: 相手を追うときや逃げるときに食べる
+      if (f.spdT <= 0 && (ai.target || hpLow) && Math.random() < dt * 0.6) {
+        const ci = f.inv.findIndex((i) => i.def.speedBuff);
+        if (ci >= 0) this.equip(f, ci);
+      }
       // 装備選択
       if (this.held(f) === null && f.eq === -1 && ai.thinkT <= 0) {
         let bi = -1,
           bs = 0;
         f.inv.forEach((it, i) => {
-          if (it.def.weapon || it.def.heal) return;
+          if (it.def.weapon || isFood(it.def)) return;
           const s = it.def.atk * Math.min(8, it.dur);
           if (s > bs) {
             bs = s;
@@ -2846,7 +3207,7 @@ export class Game {
       maxHp: p.maxHp,
       coins: p.coins,
       slotMax: p.slotMax,
-      inv: p.inv.map((i) => ({ name: i.def.name, attr: i.def.attr, type: i.def.type, dur: i.dur, maxDur: i.def.maxDur, atk: i.def.atk, special: i.def.special.name, heal: i.def.heal || 0, model: i.def.model, color: i.def.color, ranged: !!i.def.ranged })),
+      inv: p.inv.map((i) => ({ name: i.def.name, attr: i.def.attr, type: i.def.type, dur: i.dur, maxDur: i.def.maxDur, atk: i.def.atk, special: i.def.special.name, heal: i.def.heal || 0, buff: i.def.speedBuff?.k ?? 0, model: i.def.model, color: i.def.color, ranged: !!i.def.ranged })),
       mode: this.mode,
       ranged: !!sp?.def.ranged,
       hitMark: this.hitMark,
@@ -2879,16 +3240,25 @@ export class Game {
       loading: this.loading,
       boss,
       result: this.result,
+      buffs: [
+        ...(p.spdT > 0 ? [{ icon: '💨', label: `移動速度+${Math.round(p.spdK * 100)}%`, t: p.spdT, good: true }] : []),
+        ...(p.boxSlowT > 0 ? [{ icon: '🐢', label: `移動速度-${Math.round((1 - p.boxSlowK) * 100)}%`, t: p.boxSlowT, good: false }] : []),
+        ...(p.defT > 0 ? [{ icon: '🧴', label: `防御力-${Math.round(p.defK * 100)}%`, t: p.defT, good: false }] : []),
+      ],
+      trialName: this.trialDef?.name ?? '',
     });
   }
   emptyHud(): HudState {
-    return { phase: 'prep', timeLeft: 0, hp: 100, maxHp: 100, coins: 0, slotMax: 10, inv: [], eq: -1, skillName: '', skillState: '', skillReady: false, skillFrac: 0, spFrac: 0, toggle: false, alive: true, aliveCount: 0, total: 0, ranking: [], feed: [], prompt: '', hurt: 0, specName: '', spectating: '', freeCam: false, px: 0, pz: 0, yaw: 0, dots: [], shop: [], winner: '', place: 0, inWater: false, locked: false, loading: '', mode: this.mode, ranged: false, hitMark: 0, boss: null, result: '' };
+    return { phase: 'prep', timeLeft: 0, hp: 100, maxHp: 100, coins: 0, slotMax: 10, inv: [], eq: -1, skillName: '', skillState: '', skillReady: false, skillFrac: 0, spFrac: 0, toggle: false, alive: true, aliveCount: 0, total: 0, ranking: [], feed: [], prompt: '', hurt: 0, specName: '', spectating: '', freeCam: false, px: 0, pz: 0, yaw: 0, dots: [], shop: [], winner: '', place: 0, inWater: false, locked: false, loading: '', mode: this.mode, ranged: false, hitMark: 0, boss: null, result: '', buffs: [], trialName: '' };
   }
 
   dispose() {
     this.disposed = true;
     this.kaiju?.dispose();
     cancelAnimationFrame(this.raf);
+    // 使い回す街を次のゲームへ渡せるよう、このシーンから外しておく
+    if (this.city) this.scene.remove(this.city.group);
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
   }
 }

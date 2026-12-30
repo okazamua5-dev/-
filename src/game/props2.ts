@@ -263,13 +263,50 @@ export const MODELS2: Record<string, Fn> = {
     return 0.04;
   },
   toothbrush(b, c) {
-    const h = m(c, 0.3);
-    const prof: number[][] = [[0, 0], [0.008, 0.004], [0.011, 0.04], [0.009, 0.09], [0.005, 0.14], [0.006, 0.17], [0.006, 0.19], [0, 0.195]];
-    b.geo(LG(prof, 14), h, 0, 0, 0, 0, 0, 0, 1);
-    b.geo(new THREE.CapsuleGeometry(0.008, 0.06, 4, 10), m(0xf0f0ee, 0.4), 0, 0.045, 0.004);
-    const bristle = m(0xf8f8ff, 0.6);
-    for (let i = 0; i < 6; i++) for (const x of [-0.003, 0.003]) b.cyl(i % 2 ? m(0x58c8e8, 0.6) : bristle, x, 0.155 + i * 0.006, 0.006, 0.0022, 0.0022, 0.014, 6);
-    b.geo(LG([[0, 0], [0.01, 0], [0.01, 0.002], [0, 0.002]], 10), h, 0, 0.17, 0.002, PI / 2, 0, 0);
+    // 電動歯ブラシ: 太い本体 + 細い軸 + 丸いブラシ
+    if (c === 0xf0f0ee) {
+      const body = m(0xf4f4f2, 0.3);
+      b.geo(LG([[0, 0], [0.012, 0], [0.0145, 0.006], [0.0148, 0.05], [0.0135, 0.11], [0.0105, 0.14], [0.0055, 0.15], [0, 0.152]], 24), body, 0, 0, 0);
+      b.geo(LG([[0, 0.002], [0.0125, 0.002], [0.0135, 0.045], [0.0125, 0.09], [0, 0.09]], 24), m(0x3a9ad8, 0.45), 0, 0.006, 0.0014);
+      b.geo(new THREE.CylinderGeometry(0.0042, 0.0042, 0.0032, 14), m(0x2a2a30, 0.5), 0, 0.075, 0.0142, PI / 2, 0, 0);
+      b.cyl(body, 0, 0.15, 0, 0.0028, 0.0035, 0.045, 12);
+      b.geo(new THREE.CylinderGeometry(0.0085, 0.0085, 0.006, 20), body, 0, 0.198, 0.002, PI / 2, 0, 0);
+      for (let i = 0; i < 19; i++) {
+        const a = i === 0 ? 0 : ((i - 1) / 6) * PI * 2;
+        const r = i === 0 ? 0 : i < 7 ? 0.0035 : 0.0065;
+        b.geo(new THREE.CylinderGeometry(0.0011, 0.0014, 0.009, 6), m(i % 3 ? 0xf8f8ff : 0x58c8e8, 0.6), Math.cos(a + (i > 6 ? 0.26 : 0)) * r, 0.198 + Math.sin(a + (i > 6 ? 0.26 : 0)) * r, 0.0095, PI / 2, 0, 0);
+      }
+      return 0.06;
+    }
+    // ふつうの歯ブラシ: 平たい持ち手 → くびれた首 → ヘッドに植毛
+    const bamboo = c === 0xc8a060;
+    const handle = bamboo ? woodM(0xe0c08a) : m(c, 0.25, 0, false);
+    const side: [number, number][] = [[0.0055, 0], [0.0075, 0.012], [0.0082, 0.04], [0.0072, 0.075], [0.0055, 0.105], [0.0034, 0.128], [0.0031, 0.142], [0.0052, 0.15], [0.0058, 0.168], [0.0055, 0.184], [0.003, 0.192]];
+    const sh = new THREE.Shape();
+    sh.moveTo(0, -0.002);
+    sh.splineThru(side.map(([x, y]) => new THREE.Vector2(x, y)));
+    sh.quadraticCurveTo(0, 0.196, -side[side.length - 1][0], side[side.length - 1][1]);
+    sh.splineThru(side.slice().reverse().map(([x, y]) => new THREE.Vector2(-x, y)));
+    sh.lineTo(0, -0.002);
+    ext(b, handle, sh, 0.0055, 0.0016, 0, 0, 0);
+    if (!bamboo) {
+      // 親指が当たるところのラバーグリップと滑り止めの溝
+      const grip = m(0xf4f4f0, 0.9);
+      ext(b, grip, ellipse(0.0046, 0.019), 0.0012, 0.0006, 0, 0.045, 0.0036);
+      for (let i = 0; i < 5; i++) b.box(m(shade(c, 0.7), 0.9), 0, 0.034 + i * 0.0055, 0.0046, 0.006, 0.0012, 0.0008);
+      ext(b, grip, ellipse(0.0035, 0.009), 0.0012, 0.0005, 0, 0.045, -0.0036);
+    } else {
+      b.box(m(0x5a3a1e, 0.8), 0, 0.05, 0.0041, 0.006, 0.02, 0.0004);
+    }
+    // 植毛: 4列×3本の毛束。先は少し細く、色違いの列を混ぜる
+    const wh = bamboo ? m(0xe8dcc0, 0.8) : m(0xf8f8ff, 0.6);
+    const ac = bamboo ? m(0x2a2a2a, 0.8) : m(0x58c8e8, 0.6);
+    for (let r = 0; r < 5; r++)
+      for (const x of [-0.0034, 0, 0.0034]) {
+        const y = 0.153 + r * 0.0072;
+        const h = 0.0105 + (r === 0 || r === 4 ? 0.0012 : 0) + (x === 0 ? 0.0008 : 0);
+        b.geo(new THREE.CylinderGeometry(0.0013, 0.0016, h, 6), r % 2 === 1 && x === 0 ? ac : wh, x, y, 0.0043 + h / 2, PI / 2, 0, 0);
+      }
     return 0.05;
   },
   toothpaste(b, c) {

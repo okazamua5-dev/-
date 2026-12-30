@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Game, HudState, type GameMode } from './game/engine';
 import { KAIJU_SPECIES } from './game/kaiju';
-import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, RANGED_ITEM_COUNT } from './game/data';
+import { CHARS, ITEMS, WEAPONS, HEALS, BIWA, type ItemDef, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, RANGED_ITEM_COUNT } from './game/data';
 import MobileControls from './MobileControls';
 import ItemDex from './ItemDex';
 import { getCollection } from './game/collection';
@@ -18,6 +18,7 @@ const EMOJI: Record<string, string> = {
   whisk: '🥄', tongs: '🥢', grater: '🧀', colander: '🥣', toaster: '🍞', blender: '🥤', ekettle: '🫖', dripper: '☕', container: '🍱', soy: '🍶', peeler: '🥕', shaker: '🧂',
   toothbrush: '🪥', toothpaste: '🦷', shampoo: '🧴', hairbrush: '💇', handmirror: '🪞', washbowl: '🛁', rubberduck: '🦆', laundrybasket: '🧺', pinchhanger: '👕', lintroller: '🧻', vacuum: '🧹', swatter: '🪰',
   scratcher: '🤚', shoehorn: '👞', uchiwa: '🪭', stapler: '📎', tape: '📼', calculator: '🧮', smartphone: '📱', controller: '🎮', headphones: '🎧', lantern: '🏮', cooler: '🧊', piggybank: '🐷', daruma: '🔴', maneki: '🐱', kendama: '🎯', cone: '🚧',
+  biwacookie: '🍪', biwabox: '🎁',
   bandaid: '🩹', onigiri: '🍙', tea: '🍵', drink: '🧪', bento: '🍱', firstaid: '🧰', iv: '💧', protein: '🥤',
 };
 const ATTR_CLS: Record<string, string> = { 硬: 'bg-slate-500 text-white', 柔: 'bg-pink-500 text-white', 液: 'bg-cyan-500 text-white' };
@@ -107,6 +108,8 @@ export default function App() {
   const [store, setStore] = useState(false);
   const [msg, setMsg] = useState('');
   const [showDex, setShowDex] = useState(false);
+  /** 図鑑で最後に見ていたアイテム（試遊から戻ったときに開き直す） */
+  const [dexSel, setDexSel] = useState<ItemDef | null>(null);
   const [skipPrep, setSkipPrep] = useState(() => localStorage.getItem('tissue.skipPrep') === '1');
   const [players, setPlayers] = useState(() => {
     const v = Number(localStorage.getItem('tissue.players'));
@@ -136,11 +139,12 @@ export default function App() {
   shopRef.current = shop;
   storeRef.current = store;
 
-  const start = useCallback(() => {
+  const start = useCallback((trialDef: ItemDef | null = null) => {
+    setHud(null);
     setScreen('play');
     setTimeout(async () => {
       const cv = canvasRef.current!;
-      const g = new Game(cv, sel, (h) => setHud(h), players, mode, kaijuKey);
+      const g = new Game(cv, sel, (h) => setHud(h), players, trialDef ? 'trial' : mode, kaijuKey, trialDef);
       g.autoSkipPrep = skipPrep;
       gameRef.current = g;
       (window as unknown as { __game?: Game }).__game = g;
@@ -148,6 +152,22 @@ export default function App() {
       await g.init();
     }, 50);
   }, [sel, players, skipPrep, mode, kaijuKey]);
+  /** 図鑑の試遊モードを終えて図鑑に戻る */
+  const exitTrial = useCallback(() => {
+    gameRef.current?.dispose();
+    gameRef.current = null;
+    document.exitPointerLock?.();
+    setShop(false);
+    setStore(false);
+    setHud(null);
+    setScreen('menu');
+    setShowDex(true);
+  }, []);
+  const openTrial = (d: ItemDef) => {
+    setDexSel(d);
+    setShowDex(false);
+    start(d);
+  };
   const changeMode = (m: GameMode) => {
     setMode(m);
     try {
@@ -358,12 +378,13 @@ export default function App() {
                 <span className="block text-xs text-slate-300">
                   獲得 {ITEMS.filter((i) => getCollection().has(i.id)).length} / {ITEMS.length} 種
                 </span>
-                <span className="block text-[11px] text-sky-300">🎯 新登場：撃てる・投げられる遠距離型日用品 {RANGED_ITEM_COUNT}種</span>
+                <span className="block text-[11px] text-sky-300">🎯 撃てる・投げられる遠距離型日用品 {RANGED_ITEM_COUNT}種</span>
+                <span className="block text-[11px] text-amber-200">🍪 新登場：琵琶湖クッキー {BIWA.length}種 ／ 🧪 試遊モード</span>
               </span>
               <span className="ml-2 text-amber-300 transition group-hover:translate-x-1">▶</span>
             </button>
           </div>
-          {showDex && <ItemDex onClose={() => setShowDex(false)} />}
+          {showDex && <ItemDex onClose={() => setShowDex(false)} onTrial={openTrial} initial={dexSel} onSelect={setDexSel} />}
           {/* モード選択 */}
           <div className="mx-auto mt-5 grid max-w-2xl grid-cols-3 gap-2 sm:gap-3">
             {(
@@ -455,7 +476,7 @@ export default function App() {
             </div>
           )}
           <div className="mt-5 text-center">
-            <button onClick={start} className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-10 py-3 text-lg font-black text-slate-900 shadow-xl shadow-orange-500/40 transition hover:scale-105 sm:px-14 sm:text-xl">
+            <button onClick={() => start()} className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-10 py-3 text-lg font-black text-slate-900 shadow-xl shadow-orange-500/40 transition hover:scale-105 sm:px-14 sm:text-xl">
               ゲーム開始
             </button>
             <div className="mt-2 text-xs text-slate-400">プレイヤー＋CPU {(mode === 'br100' ? BR_PLAYERS : mode === 'kaiju' ? KAIJU_PLAYERS : players) - 1}人{mode === 'kaiju' ? ' ／ 全員で協力して怪獣を倒そう' : ''}</div>
@@ -520,9 +541,18 @@ export default function App() {
           {/* 上部: 時間 */}
           <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 text-center">
             <div className="rounded-xl bg-black/55 px-3 py-1 backdrop-blur sm:px-5">
+              {h.mode === 'trial' ? (
+                <>
+                  <div className="text-[11px] tracking-widest text-emerald-300">🧪 試遊モード</div>
+                  <div className="text-lg font-black sm:text-2xl">{h.trialName || '素手'}</div>
+                </>
+              ) : (
+              <>
               <div className="text-[11px] tracking-widest text-amber-300">{h.phase === 'prep' ? (h.mode === 'kaiju' ? '準備フェーズ：怪獣に備えて日用品を集めよう' : '準備フェーズ：ホームセンター') : h.phase === 'main' ? (h.mode === 'br100' ? '💯 100人バトル：新東京' : h.mode === 'kaiju' ? '🦖 100人怪獣討伐：新東京' : '本編：新東京') : '試合終了'}</div>
               <div className="text-2xl font-black tabular-nums sm:text-3xl">{fmt(h.timeLeft)}</div>
               <div className="text-[11px] text-slate-300">生存 {h.aliveCount}/{h.total}</div>
+              </>
+              )}
             </div>
             {h.boss && (
               <div className="mt-1.5 w-[min(78vw,440px)] rounded-xl bg-black/60 px-3 py-1.5 backdrop-blur">
@@ -568,11 +598,29 @@ export default function App() {
                 </div>
               )}
             </div>
+            {h.buffs.map((b) => (
+              <div key={b.icon} className={`flex items-center gap-2 rounded-lg px-2 py-1 text-xs font-bold backdrop-blur sm:text-sm ${b.good ? 'bg-emerald-700/70' : 'bg-rose-800/70'}`}>
+                <span>{b.icon}</span>
+                <span className="flex-1">{b.label}</span>
+                <span className="tabular-nums">{b.t.toFixed(1)}秒</span>
+              </div>
+            ))}
           </div>
+          {h.mode === 'trial' && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                exitTrial();
+              }}
+              className="absolute bottom-[3.75rem] left-1/2 z-40 -translate-x-1/2 rounded-full border border-emerald-300/60 bg-black/65 px-4 py-1.5 text-xs font-bold text-emerald-200 shadow-lg backdrop-blur hover:bg-emerald-500/30 sm:bottom-20 sm:text-sm"
+            >
+              📖 図鑑に戻る
+            </button>
+          )}
           {/* 右上: ランキング + ミニマップ */}
           <div className="pointer-events-none absolute right-2 top-2 flex w-20 flex-col items-end gap-2 sm:right-3 sm:top-3 sm:w-56">
             <Minimap h={h} />
-            <div className="hidden w-full rounded-lg bg-black/55 p-2 text-xs backdrop-blur sm:block">
+            <div className={`hidden w-full rounded-lg bg-black/55 p-2 text-xs backdrop-blur ${h.mode === 'trial' ? '' : 'sm:block'}`}>
               <div className="mb-1 font-bold text-amber-300">{h.mode === 'kaiju' ? '怪獣へのダメージ' : 'Tコインランキング'}</div>
               <div className="mb-1 text-[10px] text-slate-400">生存 {h.aliveCount}/{h.total}人</div>
               {h.ranking
@@ -620,7 +668,7 @@ export default function App() {
                 <button
                   key={i}
                   onClick={() => game && pl && game.equip(pl, h.eq === i ? -1 : i)}
-                  title={it ? `${it.name}${it.ranged ? ' 🎯遠距離' : ''}\n${it.attr}／${it.type}\n攻撃${it.atk} ${it.ranged ? '弾数' : '耐久'}${it.dur}/${it.maxDur}\n必殺：${it.special}` : '空き枠'}
+                  title={it ? (it.buff ? `${it.name}\n食べると移動速度+${Math.round(it.buff * 100)}%` : `${it.name}${it.ranged ? ' 🎯遠距離' : ''}\n${it.attr}／${it.type}\n攻撃${it.atk} ${it.ranged ? '弾数' : '耐久'}${it.dur}/${it.maxDur}${it.special ? `\n必殺：${it.special}` : ''}`) : '空き枠'}
                   className={`relative h-11 w-11 shrink-0 rounded-lg border-2 text-center sm:h-14 sm:w-14 ${h.eq === i ? 'border-amber-400 bg-amber-400/25' : 'border-white/20 bg-white/10'}`}
                 >
                   <span className="absolute left-1 top-0 text-[10px] text-slate-300">{(i + 1) % 10}</span>
@@ -630,7 +678,7 @@ export default function App() {
                       <div className="absolute bottom-0.5 left-1 right-1 h-1 overflow-hidden rounded bg-black/60">
                         <div className="h-full" style={{ width: `${(it.dur / it.maxDur) * 100}%`, background: hex(it.color) }} />
                       </div>
-                      {!it.heal && <span className={`absolute right-0.5 top-0.5 rounded px-0.5 text-[9px] ${ATTR_CLS[it.attr]}`}>{it.attr}</span>}
+                      {!it.heal && !it.buff && <span className={`absolute right-0.5 top-0.5 rounded px-0.5 text-[9px] ${ATTR_CLS[it.attr]}`}>{it.attr}</span>}
                       {it.ranged && <span className="absolute bottom-1.5 right-0.5 text-[10px]">🎯</span>}
                     </>
                   )}
@@ -661,6 +709,17 @@ export default function App() {
                 <div className="text-2xl font-black text-amber-300">クリック または キーを押して開始</div>
                 <div className="text-sm text-slate-300">WASD移動 ／ マウス or 矢印キーで視点 ／ 左クリック or J・Enterで攻撃</div>
                 <div className="mt-1 text-xs text-slate-400">マウスなしでもキーボードだけで遊べます</div>
+                {h.mode === 'trial' && (
+                  <button
+                    className="mt-3 rounded-full border border-emerald-300/60 bg-emerald-600/30 px-5 py-1.5 text-sm font-bold text-emerald-100 hover:bg-emerald-500/40"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      exitTrial();
+                    }}
+                  >
+                    📖 図鑑に戻る
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -682,15 +741,15 @@ export default function App() {
                         <span className="text-3xl">{EMOJI[it.model] || '📦'}</span>
                         <div className="flex-1">
                           <div className="font-bold">
-                            {i + 1}. {it.name} {!it.heal && <span className={`ml-1 rounded px-1 text-xs ${ATTR_CLS[it.attr]}`}>{it.attr}</span>}
+                            {i + 1}. {it.name} {!it.heal && !it.buff && <span className={`ml-1 rounded px-1 text-xs ${ATTR_CLS[it.attr]}`}>{it.attr}</span>}
                           </div>
-                          <div className="text-xs text-slate-300">{it.heal ? `回復 +${it.heal}` : it.ranged ? `🎯 遠距離 ／ 1発${it.atk} ／ 弾数${it.dur}/${it.maxDur}` : `${it.type} ／ 攻撃${it.atk} ／ 耐久${it.dur}/${it.maxDur}`}</div>
-                          {!it.heal && <div className="text-xs text-sky-300">必殺技：{it.special}</div>}
+                          <div className="text-xs text-slate-300">{it.heal ? `回復 +${it.heal}` : it.buff ? `🍪 食べると移動速度+${Math.round(it.buff * 100)}%` : it.ranged ? `🎯 遠距離 ／ 1発${it.atk} ／ 弾数${it.dur}/${it.maxDur}` : `${it.type} ／ 攻撃${it.atk} ／ 耐久${it.dur}/${it.maxDur}`}</div>
+                          {!it.heal && !it.buff && it.special && <div className="text-xs text-sky-300">必殺技：{it.special}</div>}
                         </div>
                       </div>
                       <div className="mt-1 flex gap-1">
                         <button className="rounded bg-emerald-600 px-2 py-0.5 text-xs" onClick={() => game && pl && game.equip(pl, i)}>
-                          {it.heal ? '使う' : '装備'}
+                          {it.heal ? '使う' : it.buff ? '食べる' : '装備'}
                         </button>
                         <button className="rounded bg-rose-700 px-2 py-0.5 text-xs" onClick={() => game && pl && game.dropItem(pl, i)}>
                           捨てる

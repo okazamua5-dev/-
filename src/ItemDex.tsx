@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { ITEMS, WEAPONS, HEALS, type ItemDef } from './game/data';
+import { ITEMS, WEAPONS, HEALS, BIWA, type ItemDef } from './game/data';
 import { itemTemplate } from './game/props';
 import { makeSkyEnv } from './game/textures';
 import { getCollection, onCollectionChange } from './game/collection';
@@ -19,6 +19,7 @@ const TABS = [
   { id: 'items', label: '日用品', list: ITEMS },
   { id: 'weapons', label: '凶器', list: WEAPONS },
   { id: 'heals', label: '回復', list: HEALS },
+  { id: 'biwa', label: '🍪 琵琶湖', list: BIWA },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
@@ -193,17 +194,21 @@ function Viewer({ def, dark }: { def: ItemDef; dark: boolean }) {
 }
 
 /* ---------- 図鑑本体 ---------- */
-export default function ItemDex({ onClose }: { onClose: () => void }) {
-  const [tab, setTab] = useState<TabId>('items');
+export default function ItemDex({ onClose, onTrial, initial = null, onSelect }: { onClose: () => void; onTrial?: (d: ItemDef) => void; initial?: ItemDef | null; onSelect?: (d: ItemDef | null) => void }) {
+  const [tab, setTab] = useState<TabId>(() => (initial ? (TABS.find((t) => (t.list as readonly ItemDef[]).includes(initial))?.id ?? 'items') : 'items'));
   const [q, setQ] = useState('');
   const [attr, setAttr] = useState<'' | '硬' | '柔' | '液'>('');
   const [filter, setFilter] = useState<'all' | 'got' | 'missing' | 'new' | 'ranged'>('all');
-  const [sel, setSel] = useState<ItemDef | null>(null);
+  const [sel, setSelRaw] = useState<ItemDef | null>(initial);
+  const setSel = (d: ItemDef | null) => {
+    setSelRaw(d);
+    onSelect?.(d);
+  };
   const [, setVer] = useState(0);
   useEffect(() => onCollectionChange(() => setVer((v) => v + 1)), []);
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') (sel ? setSel(null) : onClose());
+      if (e.code === 'Escape') (sel ? setSelRaw(null) : onClose());
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
@@ -244,7 +249,7 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
               <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all" style={{ width: `${pct}%` }} />
             </div>
             <span className="whitespace-nowrap font-bold">
-              {itemsGot} / {ITEMS.length}（{pct}%）
+              {itemsGot} / {ITEMS.length} ・ {pct}%
             </span>
           </div>
           <button className="rounded-full bg-white/10 px-3 py-1 text-sm hover:bg-white/20" onClick={onClose}>
@@ -309,7 +314,7 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
                     <div className={`line-clamp-2 text-[11px] font-bold leading-tight sm:text-xs ${has ? 'text-white' : 'text-slate-500'}`}>{d.name}</div>
                     {d.isNew && <span className="absolute left-1 top-1 rounded bg-rose-500 px-1 text-[9px] font-black">NEW</span>}
                     {d.ranged && <span className="absolute bottom-9 right-1 rounded bg-sky-600 px-1 text-[9px] font-black">🎯</span>}
-                    {has && <span className={`absolute right-1 top-1 rounded px-1 text-[9px] ${d.heal ? 'bg-emerald-600' : ATTR_CLS[d.attr]}`}>{d.heal ? '回' : d.attr}</span>}
+                    {has && <span className={`absolute right-1 top-1 rounded px-1 text-[9px] ${d.heal ? 'bg-emerald-600' : d.speedBuff ? 'bg-amber-500' : ATTR_CLS[d.attr]}`}>{d.heal ? '回' : d.speedBuff ? '速' : d.attr}</span>}
                   </button>
                 );
               })}
@@ -335,8 +340,24 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
                     {sel.isNew && <span className="ml-1 rounded bg-rose-500 px-1 text-[9px] font-black text-white">NEW</span>}
                   </div>
                   <div className={`text-lg font-black ${selGot ? 'text-amber-300' : 'text-slate-400'}`}>{sel.name}</div>
+                  {onTrial && (
+                    <button
+                      onClick={() => onTrial(sel)}
+                      className="mt-2 w-full rounded-lg bg-gradient-to-r from-emerald-500 to-teal-500 px-3 py-2 text-sm font-black text-slate-950 shadow hover:brightness-110"
+                    >
+                      🧪 試遊する
+                    </button>
+                  )}
                   {selGot ? (
-                    sel.heal ? (
+                    sel.speedBuff ? (
+                      <div className="mt-2 space-y-1">
+                        <div>
+                          移動速度：<b className="text-emerald-300">+{Math.round(sel.speedBuff.k * 100)}%</b> ／ {sel.speedBuff.dur}秒
+                        </div>
+                        <div className="text-slate-300">{sel.desc}</div>
+                        <div className="text-xs text-amber-200">エリアで拾う限定。ショップでは買えません。</div>
+                      </div>
+                    ) : sel.heal ? (
                       <div className="mt-2 space-y-1">
                         <div>回復量：<b className="text-emerald-300">+{sel.heal}</b></div>
                         <div>価格：🪙{sel.price}</div>
@@ -350,32 +371,36 @@ export default function ItemDex({ onClose }: { onClose: () => void }) {
                           {sel.weapon && <span className="rounded bg-red-700 px-1.5 text-xs">握ると即アウト</span>}
                           {sel.ranged && <span className="rounded bg-sky-600 px-1.5 text-xs">🎯 遠距離</span>}
                         </div>
+                        {sel.desc && <div className="rounded-lg bg-emerald-900/30 p-2 text-xs leading-relaxed">✨ {sel.desc}</div>}
                         {sel.ranged && (
                           <div className="rounded-lg bg-sky-900/30 p-2 text-xs leading-relaxed">
-                            {RANGED_DESC[sel.ranged.kind]}
-                            <br />
+                            {sel.desc ? null : RANGED_DESC[sel.ranged.kind]}
+                            {sel.desc ? null : <br />}
                             射程 <b className="text-sky-300">{sel.ranged.range}m</b> ／ 連射間隔 <b className="text-sky-300">{sel.ranged.rate}秒</b>
                             {sel.ranged.pellets ? ` ／ ${sel.ranged.pellets}粒同時` : ''}
                             {sel.ranged.splash ? ` ／ 着弾範囲 ${sel.ranged.splash}m` : ''}
                             {sel.ranged.pierce ? ' ／ 貫通' : ''}
+                            {sel.ranged.fixedDmg ? ` ／ 固定${sel.ranged.fixedDmg}ダメージ` : ''}
                             <br />
                             <span className="text-slate-400">攻撃＝1発の威力、耐久＝弾数</span>
                           </div>
                         )}
-                        <Stat label={sel.ranged ? '攻撃(1発)' : '攻撃'} v={sel.atk} max={60} color="#f97316" />
+                        <Stat label={sel.ranged ? '1発の攻撃' : '攻撃'} v={sel.atk} max={60} color="#f97316" />
                         <Stat label={sel.ranged ? '弾数' : '耐久'} v={sel.maxDur} max={100} color="#38bdf8" />
                         <Stat label="大きさ" v={Math.round(sel.scale * 100)} max={220} color="#a3e635" suffix="%" />
-                        <div className="rounded-lg bg-sky-900/30 p-2 text-xs">
-                          必殺技：<b className="text-sky-300">{sel.special.name}</b>
-                          <span className="text-slate-400">（威力 ×{sel.special.power}）</span>
-                        </div>
+                        {sel.special.name && (
+                          <div className="rounded-lg bg-sky-900/30 p-2 text-xs">
+                            必殺技：<b className="text-sky-300">{sel.special.name}</b>
+                            <span className="text-slate-400"> ／ 威力 ×{sel.special.power}</span>
+                          </div>
+                        )}
                       </div>
                     )
                   ) : (
                     <div className="mt-2 rounded-lg bg-white/5 p-3 text-xs leading-relaxed text-slate-400">
                       まだ手に入れていません。
                       <br />
-                      {sel.heal ? '本編のショップ（B）で買うと登録されます。' : sel.weapon ? 'ホームセンターの棚に紛れています（拾うだけで登録。握ると即アウト！）。' : 'ホームセンターの棚や街で拾うと登録されます。'}
+                      {sel.biwa ? 'ホームセンターの棚や街でまれに見つかります。拾うと登録されます。' : sel.heal ? '本編のショップで買うと登録されます。B：ショップ' : sel.weapon ? 'ホームセンターの棚に紛れています。拾うだけで登録、握ると即アウト！' : 'ホームセンターの棚や街で拾うと登録されます。'}
                     </div>
                   )}
                 </div>

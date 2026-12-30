@@ -5,7 +5,7 @@ export type ItemType = '消耗型' | '一発型' | '強固型';
 export type SpecialKind = 'smash' | 'combo' | 'splash' | 'barrage';
 
 /** 遠距離型の弾の見た目 */
-export type ProjKind = 'band' | 'pebble' | 'dart' | 'bean' | 'disc' | 'boomerang' | 'paper' | 'balloon' | 'water';
+export type ProjKind = 'band' | 'pebble' | 'dart' | 'bean' | 'disc' | 'boomerang' | 'paper' | 'balloon' | 'water' | 'ring' | 'box';
 /** 遠距離型日用品の性能 */
 export interface RangedDef {
   /** shot=まっすぐ撃つ / throw=投げる / lob=山なりに投げる / spread=散弾 / boomerang=戻ってくる / stream=水流 */
@@ -31,6 +31,15 @@ export interface RangedDef {
   slow?: number;
   /** 貫通する */
   pierce?: boolean;
+  /** 攻撃力や会心に関係なく必ずこのダメージ */
+  fixedDmg?: number;
+  /** 命中した相手の移動速度に掛ける倍率と秒数 */
+  slowK?: number;
+  slowDur?: number;
+  /** 外れたら落ちた場所に置かれて、また拾える */
+  drop?: boolean;
+  /** v=縦にカーブ / h=横にカーブ */
+  curve?: 'v' | 'h';
 }
 
 export interface ItemDef {
@@ -54,6 +63,16 @@ export interface ItemDef {
   isNew?: boolean;
   /** 遠距離型（弾を撃つ・投げる） */
   ranged?: RangedDef;
+  /** 食べると移動速度アップ: k=上がる割合 0.5で+50%、dur=秒数 */
+  speedBuff?: { k: number; dur: number };
+  /** 当てた相手の防御力ダウン: k=割合、dur=秒数 */
+  defDown?: { k: number; dur: number };
+  /** 固有モーション: shake=思い切り振って中身を噴き出す */
+  motion?: 'shake';
+  /** 琵琶湖シリーズ */
+  biwa?: boolean;
+  /** 図鑑の説明文 */
+  desc?: string;
 }
 
 type V = [string, number, number?, Attr?, ('消' | '一' | '強')?];
@@ -286,7 +305,32 @@ function makeItems(): ItemDef[] {
   return out;
 }
 
-export const ITEMS: ItemDef[] = makeItems();
+/** 浮き輪は縦、ドーナツ浮き輪は横にカーブを描いて飛ぶ投げ物 */
+const RING_V: RangedDef = { kind: 'throw', proj: 'ring', speed: 17, range: 26, grav: 0, rate: 0.9, dmgK: 1.5, ammo: 0.4, curve: 'v' };
+const RING_H: RangedDef = { ...RING_V, curve: 'h' };
+/** 固有モーションを持つ日用品（乱数を使わないので他のアイテムの性能は変わらない） */
+function applyMotions(list: ItemDef[]) {
+  for (const d of list) {
+    if (d.name === 'ミネラルウォーター') {
+      d.motion = 'shake';
+      d.desc = '思い切り振って、ペットボトルから水を噴き出す。';
+    } else if (d.name === '柔軟剤') {
+      d.motion = 'shake';
+      d.defDown = { k: 0.05, dur: 5 };
+      d.desc = '思い切り振って柔軟剤を噴き出す。当たった相手は5秒間 防御力5%ダウン。';
+    } else if (d.name === '浮き輪' || d.name === 'ドーナツ浮き輪') {
+      const r = d.name === '浮き輪' ? RING_V : RING_H;
+      d.ranged = r;
+      d.atk = Math.max(2, Math.round(d.atk * r.dmgK));
+      d.maxDur = Math.max(1, Math.round(d.maxDur * r.ammo));
+      d.special = { name: `${d.name}乱れ投げ`, kind: 'barrage', power: 1.5 };
+      d.desc = r.curve === 'v' ? '縦に大きくカーブを描いて飛んでいく。' : '横に大きくカーブを描いて回り込む。';
+    }
+  }
+  return list;
+}
+
+export const ITEMS: ItemDef[] = applyMotions(makeItems());
 export const NEW_ITEM_COUNT = [...NEW_GROUPS, ...RANGED_GROUPS].reduce((n, g) => n + g[5].length, 0);
 export const NEW_ITEM_MODELS = [...NEW_GROUPS, ...RANGED_GROUPS].map((g) => g[0]);
 export const RANGED_ITEM_COUNT = RANGED_GROUPS.reduce((n, g) => n + g[5].length, 0);
@@ -348,8 +392,29 @@ export const HEALS: ItemDef[] = (
   special: { name: '', kind: 'smash' as SpecialKind, power: 0 },
 }));
 
+// ===== 琵琶湖シリーズ（エリアで拾う限定。ショップでは売っていない） =====
+const BIWA_BASE = { attr: '柔' as Attr, type: '一発型' as ItemType, maxDur: 1, atk: 0, scale: 1, weapon: false, biwa: true, special: { name: '', kind: 'smash' as SpecialKind, power: 0 } };
+const COOKIE = (id: number, name: string, color: number, k: number, desc: string): ItemDef => ({ ...BIWA_BASE, id, name, model: 'biwacookie', color, speedBuff: { k, dur: 15 }, group: '琵琶湖クッキー', desc });
+export const BIWA: ItemDef[] = [
+  COOKIE(3000, '琵琶湖クッキー', 0xd9a35a, 0.5, '実際の琵琶湖の形をしたクッキー。食べると15秒間 移動速度50%アップ。'),
+  COOKIE(3001, 'ミルク琵琶湖クッキー', 0xf2e6cc, 1, 'ミルクたっぷりの琵琶湖クッキー。食べると15秒間 移動速度100%アップ。'),
+  COOKIE(3002, 'バター琵琶湖クッキー', 0xf0c040, 2, '濃厚バターの琵琶湖クッキー。食べると15秒間 移動速度200%アップ。'),
+  {
+    ...BIWA_BASE,
+    id: 3003,
+    name: '琵琶湖クッキーの箱',
+    model: 'biwabox',
+    group: '琵琶湖クッキー',
+    attr: '硬',
+    atk: 10,
+    color: 0x2f6fc8,
+    ranged: { kind: 'lob', proj: 'box', speed: 18, range: 22, grav: 10, rate: 0.9, dmgK: 1, ammo: 1, fixedDmg: 10, slowK: 0.3, slowDur: 5, drop: true },
+    desc: '琵琶湖の形を真ん中に乗せた丸い箱。投げて当たると固定10ダメージ、相手の移動速度が5秒間70%ダウン。外れたら落ちた場所に転がる。',
+  },
+];
+
 export const ALL_DEFS: Record<number, ItemDef> = {};
-[...ITEMS, ...WEAPONS, ...HEALS].forEach((d) => (ALL_DEFS[d.id] = d));
+[...ITEMS, ...WEAPONS, ...HEALS, ...BIWA].forEach((d) => (ALL_DEFS[d.id] = d));
 
 // ===== キャラクター =====
 export interface CharDef {

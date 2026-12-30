@@ -258,8 +258,12 @@ function poseGlb(rig: Rig, p: PoseState) {
     manualT = Math.min(1, p.dead * 0.9);
     rate = 25;
   } else if (p.atk > 0 && (A.punch || A.slash)) {
-    manual = p.atkKind === 'punch' && A.punch ? 'punch' : A.slash ? 'slash' : 'punch';
+    manual = (p.atkKind === 'punch' || p.atkKind === 'shake') && A.punch ? 'punch' : A.slash ? 'slash' : 'punch';
     manualT = Math.min(0.999, p.atk);
+    if (p.atkKind === 'shake') {
+      // 振っている間はパンチの前半を行ったり来たりさせて激しく振る動きに
+      manualT = p.atk < 0.5 ? 0.18 + (0.5 + 0.5 * Math.sin(p.atk * PI * 2 * 7)) * 0.22 : p.atk < 0.92 ? 0.42 : 0.42 + ((p.atk - 0.92) / 0.08) * 0.55;
+    }
     rate = 30;
   } else if (p.air !== 0 && A.jump) {
     manual = 'jump';
@@ -300,6 +304,8 @@ function poseGlb(rig: Rig, p: PoseState) {
   rig.body.rotation.set(0, 0, 0);
   rig.body.position.set(0, 0, 0);
   if (p.atk > 0 && p.atkKind === 'spin') rig.body.rotation.y = Math.min(1, p.atk) * PI * 4;
+  if (p.atk > 0 && p.atkKind === 'side') rig.body.rotation.y = Math.sin(Math.min(1, p.atk) * PI) * 0.6 - 0.25;
+  if (p.atk > 0 && p.atkKind === 'shake' && p.atk < 0.5) rig.body.position.y = Math.abs(Math.sin(p.atk * PI * 2 * 7)) * 0.03;
   if (p.atk > 0 && p.atkKind === 'special') rig.body.position.y = Math.sin(Math.min(1, p.atk / 0.6) * PI) * 0.25;
   if (p.hit > 0 && p.dead <= 0) {
     rig.body.rotation.x = -0.22 * p.hit;
@@ -714,7 +720,7 @@ export interface PoseState {
   speed: number; // 0..1
   air: number; // -1..1 (上昇/落下) 0=接地
   atk: number; // 攻撃進行 0..1 (0=なし)
-  atkKind: 'swing' | 'special' | 'spin' | 'punch';
+  atkKind: 'swing' | 'special' | 'spin' | 'punch' | 'shake' | 'side';
   hit: number; // 0..1
   dead: number; // 0..1 (倒れ具合)
   skill: number; // スキル発動ポーズ
@@ -775,6 +781,7 @@ export function pose(rig: Rig, p: PoseState) {
     b.head.rotation.x = -0.25 * k;
   }
   // 攻撃
+  b.shR.rotation.order = 'XYZ';
   if (p.atk > 0) {
     const u = p.atk;
     if (p.atkKind === 'swing') {
@@ -841,6 +848,60 @@ export function pose(rig: Rig, p: PoseState) {
         b.knR.rotation.x = 0.5 * k * (1 - back);
         b.body.position.y -= 0.12 * k * (1 - back);
       }
+    } else if (p.atkKind === 'shake') {
+      // ボトルを高く掲げて思い切り上下に振る → 前に突き出して噴き出す → 戻す
+      if (u < 0.5) {
+        const k = ease(Math.min(1, u / 0.12));
+        const w = Math.sin(u * PI * 2 * 7) * k;
+        b.shR.rotation.set(L(0, -2.2, k) + w * 0.55, 0, -0.25 * k);
+        b.elR.rotation.set(L(-0.4, -0.9, k) + w * 0.6, 0, 0);
+        b.hdR.rotation.set(w * 0.5, 0, 0);
+        b.spine.rotation.y += 0.25 * k + w * 0.06;
+        b.spine.rotation.z += w * 0.04;
+        b.body.position.y += Math.abs(w) * 0.03;
+        b.shL.rotation.set(-0.5 * k, 0, 0.35);
+        b.head.rotation.x += w * 0.05;
+      } else if (u < 0.92) {
+        const k = ease(Math.min(1, (u - 0.5) / 0.08));
+        const j = Math.sin(u * 90) * 0.04;
+        b.shR.rotation.set(L(-2.2, -1.25, k) + j, 0, -0.1);
+        b.elR.rotation.set(L(-0.9, -0.15, k), 0, 0);
+        b.spine.rotation.x += 0.18 * k;
+        b.spine.rotation.y += L(0.25, -0.15, k);
+        b.shL.rotation.set(-0.4, 0, 0.35);
+        b.thL.rotation.x = -0.35 * k;
+        b.knR.rotation.x = 0.25 * k;
+      } else {
+        const k = ease((u - 0.92) / 0.08);
+        b.shR.rotation.set(L(-1.25, 0, k), 0, -0.1 * (1 - k));
+        b.elR.rotation.set(L(-0.15, -0.4, k), 0, 0);
+        b.spine.rotation.y += -0.15 * (1 - k);
+      }
+    } else if (p.atkKind === 'side') {
+      // 横から振り抜くサイドスロー
+      let sw: number, tw: number;
+      if (u < 0.4) {
+        const k = ease(u / 0.4);
+        sw = L(0, -1.3, k);
+        tw = L(0, -0.8, k);
+      } else if (u < 0.65) {
+        const k = ease((u - 0.4) / 0.25);
+        sw = L(-1.3, 1.1, k);
+        tw = L(-0.8, 0.7, k);
+      } else {
+        const k = ease((u - 0.65) / 0.35);
+        sw = L(1.1, 0, k);
+        tw = L(0.7, 0, k);
+      }
+      b.shR.rotation.order = 'YXZ';
+      b.shR.rotation.set(-1.35, sw, -0.2);
+      b.elR.rotation.set(-0.25, 0, 0);
+      b.spine.rotation.y += tw;
+      b.hips.rotation.y += tw * 0.4;
+      b.spine.rotation.z += -0.12 * Math.sin(u * PI);
+      b.shL.rotation.set(-0.5 * Math.sin(u * PI), 0, 0.4);
+      b.thL.rotation.x = -0.45 * Math.sin(u * PI);
+      b.knR.rotation.x = 0.3 * Math.sin(u * PI);
     } else if (p.atkKind === 'spin') {
       const k = Math.min(1, u);
       b.hips.rotation.y += k * PI * 4;
