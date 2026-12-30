@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { ITEMS, WEAPONS, HEALS, BIWA, type ItemDef } from './game/data';
+import { ITEMS, WEAPONS, HEALS, COOKIES, COOKIE_BOX, type ItemDef } from './game/data';
 import { itemTemplate } from './game/props';
 import { makeSkyEnv } from './game/textures';
 import { getCollection, onCollectionChange } from './game/collection';
@@ -15,11 +15,13 @@ const RANGED_DESC: Record<string, string> = {
 };
 
 const ATTR_CLS: Record<string, string> = { 硬: 'bg-slate-500 text-white', 柔: 'bg-pink-500 text-white', 液: 'bg-cyan-500 text-white' };
+/** 箱は日用品、クッキーは回復と同じタブに並べる */
+const DEX_ITEMS = [...ITEMS, COOKIE_BOX];
+const DEX_HEALS = [...HEALS, ...COOKIES];
 const TABS = [
-  { id: 'items', label: '日用品', list: ITEMS },
+  { id: 'items', label: '日用品', list: DEX_ITEMS },
   { id: 'weapons', label: '凶器', list: WEAPONS },
-  { id: 'heals', label: '回復', list: HEALS },
-  { id: 'biwa', label: '🍪 琵琶湖', list: BIWA },
+  { id: 'heals', label: '回復', list: DEX_HEALS },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 
@@ -234,8 +236,8 @@ export default function ItemDex({ onClose, onTrial, initial = null, onSelect }: 
   useThumbs(list);
 
   const total = (l: readonly ItemDef[]) => l.reduce((n, d) => n + (got.has(d.id) ? 1 : 0), 0);
-  const itemsGot = total(ITEMS);
-  const pct = Math.round((itemsGot / ITEMS.length) * 100);
+  const itemsGot = total(DEX_ITEMS);
+  const pct = Math.round((itemsGot / DEX_ITEMS.length) * 100);
   const selGot = sel ? got.has(sel.id) : false;
 
   return (
@@ -249,7 +251,7 @@ export default function ItemDex({ onClose, onTrial, initial = null, onSelect }: 
               <div className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all" style={{ width: `${pct}%` }} />
             </div>
             <span className="whitespace-nowrap font-bold">
-              {itemsGot} / {ITEMS.length} ・ {pct}%
+              {itemsGot} / {DEX_ITEMS.length} ・ {pct}%
             </span>
           </div>
           <button className="rounded-full bg-white/10 px-3 py-1 text-sm hover:bg-white/20" onClick={onClose}>
@@ -400,7 +402,7 @@ export default function ItemDex({ onClose, onTrial, initial = null, onSelect }: 
                     <div className="mt-2 rounded-lg bg-white/5 p-3 text-xs leading-relaxed text-slate-400">
                       まだ手に入れていません。
                       <br />
-                      {sel.biwa ? 'ホームセンターの棚や街でまれに見つかります。拾うと登録されます。' : sel.heal ? '本編のショップで買うと登録されます。B：ショップ' : sel.weapon ? 'ホームセンターの棚に紛れています。拾うだけで登録、握ると即アウト！' : 'ホームセンターの棚や街で拾うと登録されます。'}
+                      {sel.fieldOnly ? 'ホームセンターの棚や街でまれに見つかります。拾うと登録されます。' : sel.heal ? '本編のショップで買うと登録されます。B：ショップ' : sel.weapon ? 'ホームセンターの棚に紛れています。拾うだけで登録、握ると即アウト！' : 'ホームセンターの棚や街で拾うと登録されます。'}
                     </div>
                   )}
                 </div>

@@ -69,8 +69,8 @@ export interface ItemDef {
   defDown?: { k: number; dur: number };
   /** 固有モーション: shake=思い切り振って中身を噴き出す */
   motion?: 'shake';
-  /** 琵琶湖シリーズ */
-  biwa?: boolean;
+  /** エリアで拾う限定。ショップでは売っていない */
+  fieldOnly?: boolean;
   /** 図鑑の説明文 */
   desc?: string;
 }
@@ -392,29 +392,32 @@ export const HEALS: ItemDef[] = (
   special: { name: '', kind: 'smash' as SpecialKind, power: 0 },
 }));
 
-// ===== 琵琶湖シリーズ（エリアで拾う限定。ショップでは売っていない） =====
-const BIWA_BASE = { attr: '柔' as Attr, type: '一発型' as ItemType, maxDur: 1, atk: 0, scale: 1, weapon: false, biwa: true, special: { name: '', kind: 'smash' as SpecialKind, power: 0 } };
-const COOKIE = (id: number, name: string, color: number, k: number, desc: string): ItemDef => ({ ...BIWA_BASE, id, name, model: 'biwacookie', color, speedBuff: { k, dur: 15 }, group: '琵琶湖クッキー', desc });
-export const BIWA: ItemDef[] = [
+// ===== エリアで拾う限定のアイテム。ショップでは売っていない =====
+const FIELD_BASE = { attr: '柔' as Attr, type: '一発型' as ItemType, maxDur: 1, atk: 0, scale: 1, weapon: false, fieldOnly: true, special: { name: '', kind: 'smash' as SpecialKind, power: 0 } };
+const COOKIE = (id: number, name: string, color: number, k: number, desc: string): ItemDef => ({ ...FIELD_BASE, id, name, model: 'biwacookie', color, speedBuff: { k, dur: 15 }, group: 'クッキー', desc });
+/** 食べると移動速度アップするクッキー。図鑑では回復のタブに並ぶ */
+export const COOKIES: ItemDef[] = [
   COOKIE(3000, '琵琶湖クッキー', 0xd9a35a, 0.5, '実際の琵琶湖の形をしたクッキー。食べると15秒間 移動速度50%アップ。'),
   COOKIE(3001, 'ミルク琵琶湖クッキー', 0xf2e6cc, 1, 'ミルクたっぷりの琵琶湖クッキー。食べると15秒間 移動速度100%アップ。'),
   COOKIE(3002, 'バター琵琶湖クッキー', 0xf0c040, 2, '濃厚バターの琵琶湖クッキー。食べると15秒間 移動速度200%アップ。'),
-  {
-    ...BIWA_BASE,
+];
+/** 投げ物の箱。図鑑では日用品のタブに並ぶ */
+export const COOKIE_BOX: ItemDef = {
+    ...FIELD_BASE,
     id: 3003,
     name: '琵琶湖クッキーの箱',
     model: 'biwabox',
-    group: '琵琶湖クッキー',
+    group: '箱',
+    isNew: true,
     attr: '硬',
     atk: 10,
     color: 0x2f6fc8,
     ranged: { kind: 'lob', proj: 'box', speed: 18, range: 22, grav: 10, rate: 0.9, dmgK: 1, ammo: 1, fixedDmg: 10, slowK: 0.3, slowDur: 5, drop: true },
     desc: '琵琶湖の形を真ん中に乗せた丸い箱。投げて当たると固定10ダメージ、相手の移動速度が5秒間70%ダウン。外れたら落ちた場所に転がる。',
-  },
-];
+};
 
 export const ALL_DEFS: Record<number, ItemDef> = {};
-[...ITEMS, ...WEAPONS, ...HEALS, ...BIWA].forEach((d) => (ALL_DEFS[d.id] = d));
+[...ITEMS, ...WEAPONS, ...HEALS, ...COOKIES, COOKIE_BOX].forEach((d) => (ALL_DEFS[d.id] = d));
 
 // ===== キャラクター =====
 export interface CharDef {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Game, HudState, type GameMode } from './game/engine';
 import { KAIJU_SPECIES } from './game/kaiju';
-import { CHARS, ITEMS, WEAPONS, HEALS, BIWA, type ItemDef, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, RANGED_ITEM_COUNT } from './game/data';
+import { CHARS, ITEMS, WEAPONS, HEALS, COOKIE_BOX, type ItemDef, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, RANGED_ITEM_COUNT } from './game/data';
 import MobileControls from './MobileControls';
 import ItemDex from './ItemDex';
 import { getCollection } from './game/collection';
@@ -376,10 +376,10 @@ export default function App() {
               <span>
                 <span className="block text-lg font-black text-amber-300">日用品図鑑</span>
                 <span className="block text-xs text-slate-300">
-                  獲得 {ITEMS.filter((i) => getCollection().has(i.id)).length} / {ITEMS.length} 種
+                  獲得 {[...ITEMS, COOKIE_BOX].filter((i) => getCollection().has(i.id)).length} / {ITEMS.length + 1} 種
                 </span>
                 <span className="block text-[11px] text-sky-300">🎯 撃てる・投げられる遠距離型日用品 {RANGED_ITEM_COUNT}種</span>
-                <span className="block text-[11px] text-amber-200">🍪 新登場：琵琶湖クッキー {BIWA.length}種 ／ 🧪 試遊モード</span>
+                <span className="block text-[11px] text-amber-200">🍪 新登場：琵琶湖クッキー ／ 🎁 琵琶湖クッキーの箱 ／ 🧪 試遊モード</span>
               </span>
               <span className="ml-2 text-amber-300 transition group-hover:translate-x-1">▶</span>
             </button>

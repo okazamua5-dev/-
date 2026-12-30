@@ -4,7 +4,7 @@ import { buildHomeCenter } from './homecenter';
 import { buildCity, CITY } from './city';
 import { makeRig, setHeld, pose, Rig, PoseState } from './character';
 import { itemTemplate } from './props';
-import { ITEMS, WEAPONS, HEALS, BIWA, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, KAIJU_HP_PER_PLAYER, MINORI, ItemDef, CharDef, RangedDef } from './data';
+import { ITEMS, WEAPONS, HEALS, COOKIES, COOKIE_BOX, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, KAIJU_HP_PER_PLAYER, MINORI, ItemDef, CharDef, RangedDef } from './data';
 import { Kaiju, KAIJU_ATK, kaijuSpecies, type KaijuAtk, type KaijuSpecies, type Zone } from './kaiju';
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
@@ -623,9 +623,10 @@ export class Game {
     for (const s of spawns.slice(0, cap)) {
       if (kind === 'city' && !rng.chance(0.9)) continue;
       const weapon = rng.chance(kind === 'hc' ? 0.07 : 0.09);
-      // 琵琶湖シリーズはエリアで拾う限定。ふつうのクッキーほど出やすい
-      const biwa = !weapon && rng.chance(0.03);
-      const def = weapon ? rng.pick(WEAPONS) : biwa ? BIWA[rng.pick([0, 0, 0, 0, 1, 1, 2, 3, 3, 3])] : rng.pick(ITEMS);
+      // エリアで拾う限定のクッキーと箱。ふつうのクッキーほど出やすい
+      const field = !weapon && rng.chance(0.03);
+      const k = field ? rng.pick([0, 0, 0, 0, 1, 1, 2, 3, 3, 3]) : -1;
+      const def = weapon ? rng.pick(WEAPONS) : k === 3 ? COOKIE_BOX : k >= 0 ? COOKIES[k] : rng.pick(ITEMS);
       this.pickups.push({ kind: 'item', def, dur: def.maxDur, value: 0, pos: new THREE.Vector3(s.x, s.y, s.z), obj: null, taken: false, shelf: s.kind === 'shelf', yaw: rng.range(0, 6.28), born: 0, lift: 0 });
     }
     if (kind === 'city') {
