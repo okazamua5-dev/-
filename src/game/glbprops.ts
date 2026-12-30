@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getPropAsset } from './assets';
+import { getPropAsset, getBuildingAsset } from './assets';
 
 /**
  * GLBの背景小物（木など）を配置するための仕組み。
@@ -55,11 +55,16 @@ function tintedMaterial(src: THREE.Material, tint: number): THREE.Material {
  * 木が数百本あっても三角形数が数分の一になる。
  */
 const LOD_NEAR = 70;
+interface LodPart {
+  inst: THREE.InstancedMesh;
+  mats: THREE.Matrix4[]; // [instance]
+}
 interface LodSet {
   pos: Float32Array; // x,z
-  mats: THREE.Matrix4[][]; // [mesh][instance]
-  near: THREE.InstancedMesh[];
-  far: THREE.InstancedMesh[];
+  near: LodPart[];
+  far: LodPart[];
+  /** 近景に切り替える距離の2乗 */
+  r2: number;
 }
 const lodSets: LodSet[] = [];
 const lastCam = new THREE.Vector3(1e9, 0, 1e9);
@@ -150,7 +155,6 @@ export function updatePropLod(cam: THREE.Vector3) {
   if (!lodSets.length) return;
   if ((cam.x - lastCam.x) ** 2 + (cam.z - lastCam.z) ** 2 < 25) return;
   lastCam.copy(cam);
-  const n2 = LOD_NEAR * LOD_NEAR;
   for (const set of lodSets) {
     const cnt = set.pos.length / 2;
     let nn = 0,
@@ -158,24 +162,136 @@ export function updatePropLod(cam: THREE.Vector3) {
     for (let i = 0; i < cnt; i++) {
       const dx = set.pos[i * 2] - cam.x,
         dz = set.pos[i * 2 + 1] - cam.z;
-      const near = dx * dx + dz * dz < n2;
-      for (let k = 0; k < set.near.length; k++) {
-        if (near) set.near[k].setMatrixAt(nn, set.mats[k][i]);
-        else set.far[k].setMatrixAt(nf, set.mats[k][i]);
+      if (dx * dx + dz * dz < set.r2) {
+        for (const p of set.near) p.inst.setMatrixAt(nn, p.mats[i]);
+        nn++;
+      } else {
+        for (const p of set.far) p.inst.setMatrixAt(nf, p.mats[i]);
+        nf++;
       }
-      if (near) nn++;
-      else nf++;
     }
-    for (let k = 0; k < set.near.length; k++) {
-      set.near[k].count = nn;
-      set.far[k].count = nf;
-      set.near[k].instanceMatrix.needsUpdate = true;
-      set.far[k].instanceMatrix.needsUpdate = true;
+    for (const p of set.near) {
+      p.inst.count = nn;
+      p.inst.instanceMatrix.needsUpdate = true;
+    }
+    for (const p of set.far) {
+      p.inst.count = nf;
+      p.inst.instanceMatrix.needsUpdate = true;
     }
   }
 }
 
+/**
+ * 同じモデルを複数の場所に置く（近景=高精細GLB、遠景=軽量GLB か 自動生成の簡易形状）。
+ * places は各配置のワールド行列、pos はLOD判定用の x,z。
+ */
+function addLodSet(
+  group: THREE.Group,
+  places: THREE.Matrix4[],
+  pos: Float32Array,
+  hi: THREE.Object3D,
+  lo: THREE.Object3D | null,
+  matFn: (m: THREE.Material) => { mat: THREE.Material; tint: number | null },
+  nearDist: number,
+) {
+  const set: LodSet = { pos, near: [], far: [], r2: nearDist * nearDist };
+  const n = places.length;
+  const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, local: THREE.Matrix4, near: boolean) => {
+    const inst = new THREE.InstancedMesh(geo, mat, n);
+    const mats = places.map((pl) => new THREE.Matrix4().multiplyMatrices(pl, local));
+    mats.forEach((m, i) => inst.setMatrixAt(i, m));
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    inst.castShadow = near;
+    inst.receiveShadow = true;
+    if (!near) inst.count = 0;
+    group.add(inst);
+    (near ? set.near : set.far).push({ inst, mats });
+  };
+  hi.updateMatrixWorld(true);
+  hi.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const { mat, tint } = matFn(mesh.material as THREE.Material);
+    mk(mesh.geometry, mat, mesh.matrixWorld, true);
+    if (!lo) mk(proxyGeometry(mesh.geometry), proxyMaterial(mesh.geometry, mesh.material as THREE.Material, tint), mesh.matrixWorld, false);
+  });
+  if (lo) {
+    lo.updateMatrixWorld(true);
+    lo.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mk(mesh.geometry, matFn(mesh.material as THREE.Material).mat, mesh.matrixWorld, false);
+    });
+  }
+  lodSets.push(set);
+  lastCam.set(1e9, 0, 1e9);
+}
+
+// ====== GLBの建物 ======
+interface BPlace {
+  key: string;
+  x: number;
+  y: number;
+  z: number;
+  ry: number;
+  tint: number | null;
+}
+const bpending: BPlace[] = [];
+/** 建物GLBの大きさ（中心を原点に寄せた後の幅・奥行き・高さ） */
+export function buildingSize(key: string): { w: number; d: number; h: number } | null {
+  const a = getBuildingAsset(key);
+  if (!a) return null;
+  const b = new THREE.Box3().setFromObject(a.hi);
+  return { w: b.max.x - b.min.x, d: b.max.z - b.min.z, h: b.max.y - b.min.y };
+}
+/** 建物を予約。(x,z)は建物の中心、ryは正面(+z)を向ける角度 */
+export const placedBuildings: { key: string; x: number; z: number; ry: number }[] = [];
+export function queueBuilding(key: string, x: number, y: number, z: number, ry: number, tint: number | null) {
+  bpending.push({ key, x, y, z, ry, tint });
+  placedBuildings.push({ key, x, z, ry });
+}
+const btintCache = new Map<string, THREE.Material>();
+function flushBuildings(group: THREE.Group) {
+  const buckets = new Map<string, BPlace[]>();
+  for (const p of bpending) {
+    const k = `${p.key}|${p.tint ?? 'n'}`;
+    let a = buckets.get(k);
+    if (!a) buckets.set(k, (a = []));
+    a.push(p);
+  }
+  bpending.length = 0;
+  for (const list of buckets.values()) {
+    const first = list[0];
+    const a = getBuildingAsset(first.key)!;
+    const box = new THREE.Box3().setFromObject(a.hi);
+    const c = box.getCenter(new THREE.Vector3());
+    const center = new THREE.Matrix4().makeTranslation(-c.x, -box.min.y, -c.z);
+    const pos = new Float32Array(list.length * 2);
+    const places = list.map((p, i) => {
+      pos[i * 2] = p.x;
+      pos[i * 2 + 1] = p.z;
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(p.x, p.y, p.z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.ry), new THREE.Vector3(1, 1, 1));
+      return m.multiply(center);
+    });
+    const tname = a.entry.tintMaterial?.toLowerCase();
+    const matFn = (m: THREE.Material) => {
+      if (first.tint === null || !tname || !m.name.toLowerCase().includes(tname)) return { mat: m, tint: null };
+      const k = m.uuid + ':' + first.tint;
+      let t = btintCache.get(k);
+      if (!t) {
+        const mm = (m as THREE.MeshStandardMaterial).clone();
+        mm.color = new THREE.Color(first.tint);
+        btintCache.set(k, (t = mm));
+      }
+      return { mat: t, tint: first.tint };
+    };
+    addLodSet(group, places, pos, a.hi, a.lo, matFn, 120);
+  }
+}
+
 export function flushProps(group: THREE.Group) {
+  if (bpending.length) flushBuildings(group);
   if (!pending.length) return;
   const buckets = new Map<string, Placement[]>();
   for (const p of pending) {
@@ -194,41 +310,17 @@ export function flushProps(group: THREE.Group) {
     const h = Math.max(0.01, box.max.y - box.min.y);
     const base = (asset.entry.height ?? h) / h;
     const tintName = asset.entry.tintMaterial;
-    const set: LodSet = { pos: new Float32Array(list.length * 2), mats: [], near: [], far: [] };
+    const pos = new Float32Array(list.length * 2);
     const places = list.map((p, i) => {
-      set.pos[i * 2] = p.x;
-      set.pos[i * 2 + 1] = p.z;
+      pos[i * 2] = p.x;
+      pos[i * 2 + 1] = p.z;
       const sc = base * p.s;
       return new THREE.Matrix4().compose(new THREE.Vector3(p.x, p.y - box.min.y * sc, p.z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.ry), new THREE.Vector3(sc, sc, sc));
     });
-    scene.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      const srcMat = mesh.material as THREE.Material;
-      let mat = srcMat;
-      const tinted = first.tint !== null && !!tintName && mat.name.toLowerCase().includes(tintName.toLowerCase());
-      if (tinted) mat = tintedMaterial(mat, first.tint!);
-      const mats = places.map((pl) => new THREE.Matrix4().multiplyMatrices(pl, mesh.matrixWorld));
-      const inst = new THREE.InstancedMesh(mesh.geometry, mat, list.length);
-      const far = new THREE.InstancedMesh(proxyGeometry(mesh.geometry), proxyMaterial(mesh.geometry, srcMat, tinted ? first.tint : null), list.length);
-      mats.forEach((m, i) => {
-        inst.setMatrixAt(i, m);
-        far.setMatrixAt(i, m);
-      });
-      inst.instanceMatrix.needsUpdate = true;
-      far.instanceMatrix.needsUpdate = true;
-      inst.computeBoundingSphere();
-      far.boundingSphere = inst.boundingSphere!.clone();
-      inst.castShadow = true;
-      inst.receiveShadow = true;
-      far.receiveShadow = true;
-      far.count = 0;
-      set.mats.push(mats);
-      set.near.push(inst);
-      set.far.push(far);
-      group.add(inst, far);
-    });
-    lodSets.push(set);
+    const matFn = (m: THREE.Material) => {
+      const tinted = first.tint !== null && !!tintName && m.name.toLowerCase().includes(tintName.toLowerCase());
+      return tinted ? { mat: tintedMaterial(m, first.tint!), tint: first.tint } : { mat: m, tint: null };
+    };
+    addLodSet(group, places, pos, scene, null, matFn, LOD_NEAR);
   }
-  lastCam.set(1e9, 0, 1e9);
 }

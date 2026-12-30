@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
 /**
  * GLB(glTF Binary)モデルの読み込みシステム
@@ -45,15 +46,39 @@ export interface PropEntry {
   tintMaterial?: string;
 }
 
+export interface BuildingEntry {
+  /** 近くで表示する高精細GLB */
+  file: string;
+  /** 遠くで表示する軽量GLB（省略時は高精細版をそのまま使う） */
+  lod?: string;
+  /** 色替えするマテリアル名（例: レンガ）。配置ごとに色を変えて同じ形でも別の建物に見せる */
+  tintMaterial?: string;
+  /** 色替えの候補 */
+  tints?: string[];
+}
+
+export interface MonsterEntry {
+  file: string;
+  /** ゲーム内の高さ(m) */
+  height: number;
+  /** マテリアル名 → 色 */
+  colors?: Record<string, string>;
+  /** 動作 → アニメーション名 */
+  clips?: Record<string, string>;
+}
+
 export interface Manifest {
   characters?: Record<string, CharacterEntry>;
   items?: Record<string, ItemEntry>;
   props?: Record<string, PropEntry>;
+  buildings?: Record<string, BuildingEntry>;
+  monsters?: Record<string, MonsterEntry>;
 }
 
 export type ClipKey = 'idle' | 'walk' | 'run' | 'jump' | 'punch' | 'slash' | 'death' | 'cheer';
 
 const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
 const gltfs = new Map<string, GLTF>();
 let manifest: Manifest = {};
 let loaded = false;
@@ -99,6 +124,11 @@ export async function loadAssets(onProgress?: (done: number, total: number) => v
   for (const c of Object.values(manifest.characters || {})) files.add(c.file);
   for (const i of Object.values(manifest.items || {})) files.add(i.file);
   for (const p of Object.values(manifest.props || {})) p.files.forEach((f) => files.add(f));
+  for (const b of Object.values(manifest.buildings || {})) {
+    files.add(b.file);
+    if (b.lod) files.add(b.lod);
+  }
+  for (const m of Object.values(manifest.monsters || {})) files.add(m.file);
   const list = [...files];
   let done = 0;
   onProgress?.(0, list.length);
@@ -134,6 +164,22 @@ export function getPropAsset(key: string): { entry: PropEntry; scenes: THREE.Obj
   if (!entry) return null;
   const scenes = entry.files.map((f) => gltfs.get(f)?.scene).filter((s): s is THREE.Group => !!s);
   return scenes.length ? { entry, scenes } : null;
+}
+
+export function getBuildingAsset(key: string): { entry: BuildingEntry; hi: THREE.Object3D; lo: THREE.Object3D | null } | null {
+  const entry = manifest.buildings?.[key];
+  const hi = entry && gltfs.get(entry.file)?.scene;
+  if (!entry || !hi) return null;
+  return { entry, hi, lo: (entry.lod && gltfs.get(entry.lod)?.scene) || null };
+}
+export function buildingKeys(): string[] {
+  return Object.keys(manifest.buildings || {}).filter((k) => !!getBuildingAsset(k));
+}
+
+export function getMonsterAsset(key: string): { entry: MonsterEntry; gltf: GLTF } | null {
+  const entry = manifest.monsters?.[key];
+  const gltf = entry && gltfs.get(entry.file);
+  return entry && gltf ? { entry, gltf } : null;
 }
 
 export function assetSummary() {

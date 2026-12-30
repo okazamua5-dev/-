@@ -9,7 +9,7 @@ import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
 import { loadAssets } from './assets';
 import { addToCollection } from './collection';
-import { updatePropLod } from './glbprops';
+import { updatePropLod, placedBuildings } from './glbprops';
 
 export interface ItemInst {
   def: ItemDef;
@@ -1446,8 +1446,9 @@ export class Game {
     // 左矢印＝左を向く／右矢印＝右を向く（マウスを左右に動かしたときと同じ向き）
     if (this.keys.has('ArrowLeft')) lx -= 1;
     if (this.keys.has('ArrowRight')) lx += 1;
-    if (this.keys.has('ArrowUp')) ly += 1;
-    if (this.keys.has('ArrowDown')) ly -= 1;
+    // 上矢印＝上を見る／下矢印＝下を見る（マウスを上下に動かしたときと同じ向き）
+    if (this.keys.has('ArrowUp')) ly -= 1;
+    if (this.keys.has('ArrowDown')) ly += 1;
     if (lx || ly) {
       const fast = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1.4 : 1;
       this.mouseDX += lx * 900 * fast * dt;
@@ -1967,6 +1968,7 @@ export class Game {
 
   // ====== カメラ ======
   debugCam: { pos: THREE.Vector3; look: THREE.Vector3 } | null = null;
+  __bld = placedBuildings;
   debugGallery(defs: ItemDef[], cols: number, y = 30) {
     const grp = new THREE.Group();
     const plat = new THREE.Mesh(new THREE.BoxGeometry(14, 0.2, 10), new THREE.MeshStandardMaterial({ color: 0xcfd2d6, roughness: 0.6 }));

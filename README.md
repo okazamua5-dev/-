@@ -70,4 +70,4 @@ cp -r dist/models docs/
 
 ## クレジット
 
-- キャラクターと木の3Dモデル：Models by **Quaternius**（CC0 1.0）— https://quaternius.com
+- キャラクター・木・街のレンガビル（Modular City）・怪獣（Dinosaur Animated Pack）の3Dモデル：Models by **Quaternius**（CC0 1.0）— https://quaternius.com

@@ -82,5 +82,55 @@
       "height": 6.2,
       "tintMaterial": "Leaves"
     }
+  },
+  "buildings": {
+    "brickLarge": {
+      "file": "city/Building_Large_2.glb",
+      "lod": "city/Building_Large_2_lod.glb",
+      "tintMaterial": "RedBrick",
+      "tints": [
+        "#ffffff",
+        "#d8c8b0",
+        "#b8b0a8",
+        "#e8d8c8"
+      ]
+    },
+    "brickMedium": {
+      "file": "city/Building_Medium_2_001.glb",
+      "lod": "city/Building_Medium_2_001_lod.glb",
+      "tintMaterial": "RedBrick",
+      "tints": [
+        "#ffffff",
+        "#d0c0a8",
+        "#c0b8b0",
+        "#f0e0c8"
+      ]
+    },
+    "brickSmall": {
+      "file": "city/Building_Small_1.glb",
+      "lod": "city/Building_Small_1_lod.glb",
+      "tintMaterial": "RedBrick",
+      "tints": [
+        "#ffffff",
+        "#e0d0b8",
+        "#c8c0b8",
+        "#f0e8e0"
+      ]
+    }
+  },
+  "monsters": {
+    "kaiju": {
+      "file": "monsters/TRex.glb",
+      "height": 24,
+      "colors": {},
+      "clips": {
+        "idle": "TRex_Idle",
+        "walk": "TRex_Walk",
+        "run": "TRex_Run",
+        "attack": "TRex_Attack",
+        "jump": "TRex_Jump",
+        "death": "TRex_Death"
+      }
+    }
   }
 }

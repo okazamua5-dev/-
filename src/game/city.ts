@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { flushProps } from './glbprops';
+import { flushProps, queueBuilding, buildingSize } from './glbprops';
+import { buildingKeys, getBuildingAsset } from './assets';
 import { Builder, World } from './builder';
 import { solid, tmat, signMat, glassMat, labelMat } from './textures';
 import { RNG, smooth } from './util';
@@ -201,7 +202,9 @@ function addDetail(mat: THREE.MeshStandardMaterial) {
   mat.customProgramCacheKey = () => 'ground-detail';
 }
 
+let GLB_KEYS: string[] = [];
 export function buildCity(): World {
+  GLB_KEYS = buildingKeys();
   const rng = new RNG(5150);
   const w = new World();
   w.half = EXT - 2;
@@ -548,7 +551,7 @@ export function buildCity(): World {
           const odd = rot % 2 === 1;
           const lotW = odd ? gz : gx,
             lotD = odd ? gx : gz;
-          const kind = KONBINI.has(key) && idx === 0 ? 'konbini' : isTowerCorner(cx, cz, ix, iz) ? 'shibuya' : rng.pick(['pencil', 'pencil', 'zakkyo', 'zakkyo', 'zakkyo', 'lshape', 'konbini', 'lot', 'lot2']);
+          const kind = KONBINI.has(key) && idx === 0 ? 'konbini' : isTowerCorner(cx, cz, ix, iz) ? 'shibuya' : rng.pick(GLB_KEYS.length ? ['glb', 'glb', 'glb', 'glb', 'pencil', 'zakkyo', 'zakkyo', 'lshape', 'konbini', 'lot', 'lot2'] : ['pencil', 'pencil', 'zakkyo', 'zakkyo', 'zakkyo', 'lshape', 'konbini', 'lot', 'lot2']);
           idx++;
           buildLot(kind, lx, lz, rot, lotW, lotD, cx, cz);
         }
@@ -565,6 +568,8 @@ export function buildCity(): World {
       const off = lotD / 2 - 2.5 - bd / 2;
       return new Fr(f0.b, f0.glass, w, f0.X(0, off), f0.Z(0, off), rot, rng);
     };
+    if (kind === 'glb' && glbBuilding(f0, lotW, lotD, rot)) return;
+    if (kind === 'glb') kind = 'zakkyo';
     if (kind === 'konbini') {
       const fr = place(14, 11);
       konbini(fr, 14, 11);
@@ -611,6 +616,35 @@ export function buildCity(): World {
       fr.coin(0, 0.5, 0);
       fr.coin(3, 0.5, 3);
     }
+  }
+  /** 高精細GLBの建物（窓枠・コーニス・非常階段・入口の階段つき）＋日本の袖看板 */
+  function glbBuilding(f0: Fr, lotW: number, lotD: number, rot: number): boolean {
+    const fits = GLB_KEYS.map((k) => ({ k, s: buildingSize(k)! })).filter((o) => o.s.w <= lotW - 2 && o.s.d <= lotD - 3.5);
+    if (!fits.length) return false;
+    const { k, s: sz } = rng.pick(fits);
+    const off = lotD / 2 - 2.0 - sz.d / 2;
+    const tints = getBuildingAsset(k)!.entry.tints;
+    const tint = tints && tints.length ? new THREE.Color(rng.pick(tints)).getHex() : null;
+    queueBuilding(k, f0.X(0, off), 0, f0.Z(0, off), f0.yaw, tint === 0xffffff ? null : tint);
+    // 当たり判定（正面の階段・ひさし分は少し手前まで）
+    f0.col(0, sz.h / 2, off - 0.6, sz.w - 0.4, sz.h, sz.d - 1.6);
+    // 袖看板（縦書き・発光）
+    const tenants: [string, string, string][] = [
+      ['居酒屋', '#8a1a1a', '#ffe8a0'], ['ラーメン', '#1a1a1a', '#ffd020'], ['カラオケ', '#6a1a8a', '#ffffff'], ['薬局', '#1a8a4a', '#ffffff'], ['歯科', '#f4f4f0', '#1a5ab0'], ['英会話', '#1a3a8a', '#ffffff'], ['喫茶', '#4a2a1a', '#f0e0c0'], ['美容室', '#e8e0d0', '#c82060'], ['不動産', '#f0f0e8', '#1a3a2a'], ['ホテル', '#2a1a4a', '#ffd8f0'], ['寿司', '#f4f0e0', '#1a1a1a'], ['質屋', '#1a1a1a', '#ffffff'],
+    ];
+    const sx = (rng.chance(0.5) ? 1 : -1) * (sz.w / 2 - 0.6);
+    const fz = off + sz.d / 2;
+    const t = rng.pick(tenants);
+    const sh = Math.min(sz.h - 6, rng.range(6, 9));
+    const y0 = rng.range(3.6, 5);
+    f0.box(signMat(t[0], t[1], t[2], true), sx, y0 + sh / 2, fz + 0.9, 0.12, sh, 1.3);
+    f0.box(solid(0x8a8e92, 0.4, 0.8), sx, y0 + 0.3, fz + 0.2, 0.08, 0.08, 1.2);
+    f0.box(solid(0x8a8e92, 0.4, 0.8), sx, y0 + sh - 0.3, fz + 0.2, 0.08, 0.08, 1.2);
+    // 1階の店名看板（横）
+    const t2 = rng.pick(tenants.filter((x) => x !== t));
+    f0.box(signMat(t2[0], t2[1], t2[2]), -sx * 0.4, 3.4, fz + 0.25, Math.min(6, sz.w * 0.45), 0.9, 0.12);
+    sideDecor(f0, lotW, lotD, rot);
+    return true;
   }
   function sideDecor(fr: Fr, lotW: number, lotD: number, rot: number) {
     // 裏路地: 室外機・ゴミ・自転車
