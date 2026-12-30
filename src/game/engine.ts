@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { World } from './builder';
 import { buildHomeCenter } from './homecenter';
-import { buildCity } from './city';
+import { buildCity, CITY } from './city';
 import { makeRig, setHeld, pose, Rig, PoseState } from './character';
 import { itemTemplate } from './props';
-import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, ItemDef, CharDef } from './data';
+import { ITEMS, WEAPONS, HEALS, CHARS, MATCH, MAX_PLAYERS, MINORI, ItemDef, CharDef } from './data';
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
 import { loadAssets } from './assets';
@@ -127,7 +127,7 @@ const G = 24;
 export class Game {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
-  camera = new THREE.PerspectiveCamera(65, 1, 0.1, 700);
+  camera = new THREE.PerspectiveCamera(65, 1, 0.12, 1100);
   sun = new THREE.DirectionalLight(0xfff0dc, 2.6);
   hemi = new THREE.HemisphereLight(0xdfeaff, 0x6a655a, 0.55);
   world!: World;
@@ -274,7 +274,7 @@ export class Game {
       this.sun.intensity = 2.0;
       this.hemi.intensity = 0.7;
     } else {
-      this.scene.fog = new THREE.Fog(0xc4d6e8, 120, 480);
+      this.scene.fog = new THREE.Fog(0xc4d6e8, 150, 900);
       this.sun.intensity = 2.8;
       this.hemi.intensity = 0.5;
     }
@@ -677,6 +677,15 @@ export class Game {
       let dmg = atk;
       if (kind === 'combo') dmg = atk / 2.4;
       if (kind === 'splash') dmg = atk * 0.5;
+      // みのり常時スキル「会心の一撃」: 2%でダメージ1.5倍
+      if (f.char.id === 'minori' && Math.random() < MINORI.critRate) {
+        dmg *= MINORI.critMult;
+        if (f.isPlayer) {
+          this.addFeed(`💥 会心の一撃！ ${o.name}に${Math.round(dmg)}ダメージ`, 'good');
+          this.beep(1320, 0.12, 'square', 0.06);
+          this.shake = Math.max(this.shake, 0.4);
+        } else if (o.isPlayer) this.addFeed(`💥 ${f.name}の会心の一撃！`, 'bad');
+      }
       this.hurt(o, dmg, f, { direct: true, knock: kind === 'smash' ? 9 : kind === 'combo' ? 3 : 5, dir: [dx / (d || 1), dz / (d || 1)] });
       if (kind === 'splash') {
         o.dotT = 4;
@@ -717,6 +726,8 @@ export class Game {
       if (t.atkT > 0 && !t.atkSpecial) t.atkT = 0;
       t.ai.atkCd = Math.max(t.ai.atkCd, 0.6);
     }
+    // みのり「ディスフィールド」: 発動中は被ダメージ10%軽減
+    if (t.char.id === 'minori' && t.skillT > 0) dmg *= MINORI.guard;
     t.hp -= dmg;
     t.hitT = 1;
     if (t.isPlayer) {
@@ -801,7 +812,7 @@ export class Game {
     if (id === 'kusa') {
       f.skillT = f.char.active.dur;
       f.coinAcc = 0;
-    } else if (id === 'chaos') {
+    } else if (id === 'chaos' || id === 'minori') {
       f.skillT = f.char.active.dur;
       f.rig.aura && (f.rig.aura.userData.on = true);
     } else if (id === 'yagyu') {
@@ -1116,7 +1127,7 @@ export class Game {
       f.skillT -= dt;
       if (f.skillT <= 0) {
         f.skillCd = f.char.active.cd;
-        if (f.rig.aura && f.char.id === 'chaos') f.rig.aura.userData.on = false;
+        if (f.rig.aura && (f.char.id === 'chaos' || f.char.id === 'minori')) f.rig.aura.userData.on = false;
       }
     }
     f.slowT = Math.max(0, f.slowT - dt);
@@ -1376,15 +1387,16 @@ export class Game {
             ai.tz = bp.pos.z;
           } else if (ai.wait <= 0) {
             ai.mode = 'wander';
-            const rc = [-160, -80, 0, 80, 160];
-            const rx = rc[Math.floor(Math.random() * 5)] + (Math.random() - 0.5) * 8;
+            const rc = CITY.RCS;
+            const lim = CITY.EXT - 30;
+            const rx = rc[Math.floor(Math.random() * rc.length)] + (Math.random() - 0.5) * 8;
             const rz = f.pos.z + (Math.random() - 0.5) * 120;
             if (Math.random() < 0.5) {
               ai.tx = rx;
-              ai.tz = clamp(rz, -200, 200);
+              ai.tz = clamp(rz, -lim, lim);
             } else {
-              ai.tx = clamp(f.pos.x + (Math.random() - 0.5) * 120, -200, 200);
-              ai.tz = rc[Math.floor(Math.random() * 5)] + (Math.random() - 0.5) * 8;
+              ai.tx = clamp(f.pos.x + (Math.random() - 0.5) * 120, -lim, lim);
+              ai.tz = rc[Math.floor(Math.random() * rc.length)] + (Math.random() - 0.5) * 8;
             }
             if (ai.tz > 96 && ai.tz < 144 && Math.abs(ai.tz - 120) < 20) ai.tz = 80;
           }
@@ -1394,6 +1406,7 @@ export class Game {
           if (ai.target && f.skillCd <= 0 && f.skillT <= 0) this.useSkill(f);
           if (f.char.id === 'kusa' && f.skillCd <= 0 && f.skillT <= 0 && f.coins > 5) this.useSkill(f);
         }
+        if (f.char.id === 'minori' && f.skillCd <= 0 && f.skillT <= 0 && ai.target && f.pos.distanceTo(ai.target.pos) < 12) this.useSkill(f);
         if (f.char.id === 'yagyu' && f.skillCd <= 0 && ai.target && ai.target.coins > 3 && f.pos.distanceTo(ai.target.pos) < 9) this.useSkill(f);
         if ((f.char.id === 'takeshi' || f.char.id === 'god') && !f.toggle && ai.target) {
           if (f.char.id === 'takeshi') this.useSkill(f);
@@ -1499,7 +1512,7 @@ export class Game {
     plat.position.set(0, y - 0.1, 0);
     this.scene.add(plat);
     const fs = [this.player, ...this.fighters.filter((f) => !f.isPlayer)].slice(0, 5);
-    const ids = ['takeshi', 'kusa', 'chaos', 'yagyu', 'god'];
+    const ids = ['takeshi', 'kusa', 'chaos', 'yagyu', 'god', 'minori'];
     const picks = ids.map((id) => this.fighters.find((f) => f.char.id === id && !f.isPlayer) || this.makeFighter(CHARS.find((c) => c.id === id)!, id, false));
     void fs;
     picks.forEach((f, i) => {
@@ -1555,6 +1568,16 @@ export class Game {
       let dist = this.camDist;
       const hit = w.raycast(target, dir, dist + 0.4);
       dist = Math.min(dist, Math.max(0.6, hit - 0.35));
+      // 地形（丘の斜面など）がカメラと自分の間に入ったら手前に寄せる（地面の裏側が見えるバグ対策）
+      for (let k = 1; k <= 8; k++) {
+        const t = (dist * k) / 8;
+        const sx = target.x + dir.x * t,
+          sz = target.z + dir.z * t;
+        if (target.y + dir.y * t < w.terrain(sx, sz) + 0.35) {
+          dist = Math.max(0.6, t - dist / 8);
+          break;
+        }
+      }
       cam.position.copy(target).addScaledVector(dir, dist);
       const gy = w.terrain(cam.position.x, cam.position.z) + 0.3;
       if (cam.position.y < gy) cam.position.y = gy;

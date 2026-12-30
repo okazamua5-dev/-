@@ -317,7 +317,14 @@ export const CHARS: CharDef[] = [
     passive: { name: 'ハイパーウルトラスーパーゴッド超絶ミラクル超絶神たけしポケット', desc: 'ストレージ枠 +4（合計14枠）。ただしショップの商品の値段が1.5倍' },
     active: { name: 'ハイパーウルトラスーパーゴッド超絶ミラクル超絶神たけしパンチ', desc: '「硬」アイテムの攻撃力 10%アップ。ただし発動・攻撃時に5%の確率で自分に50ダメージ（ON/OFF切替）', dur: 0, cd: 0 },
   },
+  {
+    id: 'minori', name: 'みのり', short: 'みのり', height: 1.6, slots: 10, skin: 0xf4d2b4, hair: 0x4a2418, shirt: 0xf2a2c2, pants: 0x34477a, accent: 0x7ad0f0,
+    passive: { name: '会心の一撃', desc: '攻撃が当たったとき 2%の確率でダメージ 50%アップ' },
+    active: { name: 'ディスフィールド', desc: '受けるダメージを 10%軽減するバリアを張る', dur: 15, cd: 15 },
+  },
 ];
+/** みのりの数値 */
+export const MINORI = { critRate: 0.02, critMult: 1.5, guard: 0.9 };
 
 export const MATCH = { prep: 180, main: 600, maxHp: 100 };
 export const MIN_PLAYERS = 2;

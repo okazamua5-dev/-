@@ -4,6 +4,7 @@ import { CHARS, ITEMS, WEAPONS, HEALS, MATCH, MIN_PLAYERS, MAX_PLAYERS, DEFAULT_
 import MobileControls from './MobileControls';
 import ItemDex from './ItemDex';
 import { getCollection } from './game/collection';
+import { CITY } from './game/city';
 
 const EMOJI: Record<string, string> = {
   pan: '🍳', pot: '🍲', kettle: '🫖', teapot: '🫖', mug: '☕', plate: '🍽️', bowl: '🥣', ladle: '🥄', rollpin: '🪵', cutboard: '🟫', lid: '🥘', spatula: '🥄', thermos: '🧴', petbottle: '🧃', winebottle: '🍾', carton: '🥛', can: '🥫', ricecooker: '🍚',
@@ -49,11 +50,11 @@ function Minimap({ h }: { h: HudState }) {
           if (x < -45 || x > 45 || z < -30 || z > 30) (r = 20), (gg = 20), (b = 24);
           else (r = 150), (gg = 150), (b = 145);
         } else {
-          const road = [-160, -80, 0, 80, 160].some((rc) => Math.abs(x - rc) < 8 || Math.abs(z - rc) < 8);
-          if (Math.abs(z - 120) < 20) (r = 50), (gg = 120), (b = 150);
-          else if (Math.hypot(x - 120, z + 120) < 30) (r = 70), (gg = 130), (b = 70);
+          const road = CITY.RCS.some((rc) => Math.abs(x - rc) < CITY.RW || Math.abs(z - rc) < CITY.RW);
+          if (Math.abs(z - CITY.RIVER_Z) < 20) (r = 50), (gg = 120), (b = 150);
+          else if (Math.hypot(x - CITY.HILL.x, z - CITY.HILL.z) < CITY.HILL.r1) (r = 70), (gg = 130), (b = 70);
           else if (road) (r = 105), (gg = 106), (b = 110);
-          if (Math.abs(x) > 240 || Math.abs(z) > 240) (r = 10), (gg = 10), (b = 12);
+          if (Math.abs(x) > CITY.EXT || Math.abs(z) > CITY.EXT) (r = 10), (gg = 10), (b = 12);
         }
         const k = (j * S + i) * 4;
         img.data[k] = r;
@@ -263,7 +264,7 @@ export default function App() {
             </h1>
             <p className="mt-2 text-xs text-slate-300 sm:text-sm">ホームセンターで日用品を集め（{MATCH.prep / 60}分）→ 新東京で{MATCH.main / 60}分間Tコインを奪い合え！ 凶器を握ったら即アウト。</p>
           </div>
-          <div className="mt-5 grid grid-cols-2 gap-2 sm:mt-6 sm:gap-3 md:grid-cols-5">
+          <div className="mt-5 grid grid-cols-3 gap-2 sm:mt-6 sm:gap-3 md:grid-cols-6">
             {CHARS.map((c) => (
               <button key={c.id} onClick={() => setSel(c.id)} className={`rounded-xl border-2 p-2 text-left transition sm:p-3 ${sel === c.id ? 'border-amber-400 bg-amber-400/15 shadow-lg shadow-amber-500/30 sm:scale-105' : 'border-white/10 bg-white/5 hover:bg-white/10'}`}>
                 <div className="mb-2 flex h-16 items-end justify-center rounded-lg sm:h-20" style={{ background: `linear-gradient(135deg, ${hex(c.shirt)}, ${hex(c.pants)})` }}>

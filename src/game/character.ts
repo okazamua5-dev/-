@@ -200,6 +200,16 @@ function makeGlbRig(def: CharDef, entry: CharacterEntry, gltf: GLTF): Rig {
 }
 
 /** 神の輪っか・オーラ、カオスのオーラ */
+/** みのりのバリアの見た目を更新 */
+function minoriShield(aura: THREE.Mesh, on: boolean, t: number) {
+  aura.visible = on;
+  if (!on) return;
+  (aura.material as THREE.MeshBasicMaterial).opacity = 0.09 + 0.04 * Math.sin(t * 5);
+  const fr = aura.children[0] as THREE.LineSegments | undefined;
+  if (fr) (fr.material as THREE.LineBasicMaterial).opacity = 0.45 + 0.2 * Math.sin(t * 7);
+  aura.rotation.y = t * 0.7;
+}
+
 function addSpecialFx(rig: Rig, def: CharDef, headG: THREE.Object3D, body: THREE.Object3D) {
   if (def.id === 'god') {
     const halo = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.012, 8, 36), new THREE.MeshBasicMaterial({ color: 0xfff0a0 }));
@@ -217,6 +227,17 @@ function addSpecialFx(rig: Rig, def: CharDef, headG: THREE.Object3D, body: THREE
     const aura = new THREE.Mesh(new THREE.SphereGeometry(1.0, 16, 12), new THREE.MeshBasicMaterial({ color: 0xc020f0, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
     aura.scale.set(1.8, 1.2, 1.8);
     aura.position.y = 0.9;
+    body.add(aura);
+    rig.aura = aura;
+  }
+  if (def.id === 'minori') {
+    // ディスフィールド: 六角形のバリア（半透明の殻＋光るフレーム）
+    const aura = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 2), new THREE.MeshBasicMaterial({ color: 0x6ad8ff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+    const frame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(1.005, 1)), new THREE.LineBasicMaterial({ color: 0xbff0ff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+    aura.add(frame);
+    aura.scale.set(0.95, 1.12, 0.95);
+    aura.position.y = 0.88;
+    aura.visible = false;
     body.add(aura);
     rig.aura = aura;
   }
@@ -288,6 +309,7 @@ function poseGlb(rig: Rig, p: PoseState) {
   if (rig.aura) {
     const m = rig.aura.material as THREE.MeshBasicMaterial;
     if (rig.def.id === 'god') m.opacity = 0.045 + 0.02 * Math.sin(p.t * 4);
+    else if (rig.def.id === 'minori') minoriShield(rig.aura, !!rig.aura.userData.on, p.t);
     else m.opacity = p.skill > 0 || (rig.aura.userData.on as boolean) ? 0.22 + 0.1 * Math.sin(p.t * 9) : 0;
   }
   if (rig.halo) rig.halo.rotation.z = p.t * 1.5;
@@ -850,6 +872,7 @@ export function pose(rig: Rig, p: PoseState) {
   if (rig.aura) {
     const m = rig.aura.material as THREE.MeshBasicMaterial;
     if (rig.def.id === 'god') m.opacity = 0.045 + 0.02 * Math.sin(p.t * 4);
+    else if (rig.def.id === 'minori') minoriShield(rig.aura, !!rig.aura.userData.on, p.t);
     else m.opacity = p.skill > 0 || (rig.aura.userData.on as boolean) ? 0.22 + 0.1 * Math.sin(p.t * 9) : 0;
   }
   if (rig.halo) rig.halo.rotation.z = p.t * 1.5;

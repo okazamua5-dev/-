@@ -57,6 +57,18 @@
       "emissive": {
         "Hair": "#806010"
       }
+    },
+    "minori": {
+      "file": "characters/Smooth_Female_Casual.glb",
+      "colors": {
+        "Shirt": "#f2a2c2",
+        "Pants": "#34477a",
+        "Hair": "#4a2418",
+        "HairBase": "#3a1c12",
+        "Skin": "#f4d2b4",
+        "Socks": "#f6f6f4",
+        "Shoes": "#f0f0f2"
+      }
     }
   },
   "items": {},

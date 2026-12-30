@@ -3,17 +3,34 @@ import { flushProps } from './glbprops';
 import { Builder, World } from './builder';
 import { solid, tmat, signMat, glassMat, labelMat } from './textures';
 import { RNG, smooth } from './util';
-import { Fr, building, konbini, pencil, zakkyo, lshape, danchi, shopSmall, FH } from './buildings';
+import { Fr, building, konbini, pencil, zakkyo, lshape, danchi, shopSmall, flight, FH } from './buildings';
 import { tree, bench, trashBin, lampPost, trafficLight, powerPole, wire, vending, car, guardrail, plant } from './deco';
 
 const PI = Math.PI;
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-const RCS = [-160, -80, 0, 80, 160];
-const BCS = [-200, -120, -40, 40, 120, 200];
+/** 街の半径（m）。外周フェンスは EXT-2 */
+const EXT = 320;
+const RCS = [-240, -160, -80, 0, 80, 160, 240];
+const BCS = [-280, -200, -120, -40, 40, 120, 200, 280];
+const BMAX = BCS[BCS.length - 1];
 const RW = 8,
   SW = 3.5;
-const HILL = { x: 120, z: -120, r0: 11, r1: 34, h: 14 };
+// 丘は自分のブロック（±28.5m）の内側に収める。はみ出すと道路や歩道に芝が盛り上がる
+const HILL = { x: 120, z: -120, r0: 12, r1: 26.5, h: 11 };
 const RIVER_Z = 120;
+/** 他のモジュール（AI・ミニマップ）用のレイアウト情報 */
+export const CITY = { EXT, RCS, BCS, RW, RIVER_Z, HILL };
+/** 公園ブロックの中心 */
+const PARKS: [number, number][] = [
+  [120, 40],
+  [-200, -120],
+  [280, -200],
+  [-280, 200],
+];
+/** 新エリアの特別ブロック */
+const STATION = '40,-280';
+const SCHOOL = '-280,-40';
+const STADIUM = '200,280';
 
 export function hAt(x: number, z: number) {
   const r = Math.hypot(x - HILL.x, z - HILL.z);
@@ -23,52 +40,48 @@ export function hAt(x: number, z: number) {
   return h;
 }
 
-const blockRange = (c: number): [number, number] => {
-  const lo = c <= -200 ? -240 : c - 28.5;
-  const hi = c >= 200 ? 240 : c + 28.5;
-  return [c === -200 ? -240 : lo, c === 200 ? 240 : hi];
-};
+const blockRange = (c: number): [number, number] => [c <= -BMAX ? -EXT : c - 28.5, c >= BMAX ? EXT : c + 28.5];
 
 function groundTexture(rng: RNG): THREE.CanvasTexture {
   const S = 4096;
   const c = document.createElement('canvas');
   c.width = c.height = S;
   const g = c.getContext('2d')!;
-  const k = S / 480;
+  const k = S / (EXT * 2);
   const R = (x0: number, z0: number, x1: number, z1: number, col: string) => {
     g.fillStyle = col;
-    g.fillRect((x0 + 240) * k, (z0 + 240) * k, (x1 - x0) * k, (z1 - z0) * k);
+    g.fillRect((x0 + EXT) * k, (z0 + EXT) * k, (x1 - x0) * k, (z1 - z0) * k);
   };
-  R(-240, -240, 240, 240, '#8d8a82');
+  R(-EXT, -EXT, EXT, EXT, '#8d8a82');
   const speck = (x0: number, z0: number, x1: number, z1: number, n: number, dark: boolean) => {
     for (let i = 0; i < n; i++) {
       g.fillStyle = dark ? `rgba(0,0,0,${rng.range(0.03, 0.14)})` : `rgba(255,255,255,${rng.range(0.02, 0.09)})`;
       const s = rng.range(1, 4);
-      g.fillRect((rng.range(x0, x1) + 240) * k, (rng.range(z0, z1) + 240) * k, s, s);
+      g.fillRect((rng.range(x0, x1) + EXT) * k, (rng.range(z0, z1) + EXT) * k, s, s);
     }
   };
-  speck(-240, -240, 240, 240, 90000, true);
+  speck(-EXT, -EXT, EXT, EXT, 90000, true);
   // 道路
   for (const rc of RCS) {
-    R(rc - RW, -240, rc + RW, 240, '#393b3f');
-    R(-240, rc - RW, 240, rc + RW, '#393b3f');
+    R(rc - RW, -EXT, rc + RW, EXT, '#393b3f');
+    R(-EXT, rc - RW, EXT, rc + RW, '#393b3f');
   }
   for (const rc of RCS) {
-    speck(rc - RW, -240, rc + RW, 240, 50000, true);
-    speck(rc - RW, -240, rc + RW, 240, 15000, false);
-    speck(-240, rc - RW, 240, rc + RW, 50000, true);
-    speck(-240, rc - RW, 240, rc + RW, 15000, false);
+    speck(rc - RW, -EXT, rc + RW, EXT, 50000, true);
+    speck(rc - RW, -EXT, rc + RW, EXT, 15000, false);
+    speck(-EXT, rc - RW, EXT, rc + RW, 50000, true);
+    speck(-EXT, rc - RW, EXT, rc + RW, 15000, false);
     // タイヤ痕・補修跡
     for (let i = 0; i < 60; i++) {
       g.fillStyle = `rgba(20,20,22,${rng.range(0.15, 0.35)})`;
       const px = rc + rng.pick([-5.5, -2.5, 2.5, 5.5]);
-      const pz = rng.range(-240, 240);
-      g.fillRect((px + 240) * k, (pz + 240) * k, 0.5 * k, rng.range(8, 30) * k);
-      g.fillRect((pz + 240) * k, (px + 240) * k, rng.range(8, 30) * k, 0.5 * k);
+      const pz = rng.range(-EXT, EXT);
+      g.fillRect((px + EXT) * k, (pz + EXT) * k, 0.5 * k, rng.range(8, 30) * k);
+      g.fillRect((pz + EXT) * k, (px + EXT) * k, rng.range(8, 30) * k, 0.5 * k);
     }
     for (let i = 0; i < 24; i++) {
       g.fillStyle = `rgba(${rng.pick([20, 70])},${rng.pick([20, 70])},${rng.pick([22, 72])},0.45)`;
-      g.fillRect((rc + rng.range(-7, 7) + 240) * k, (rng.range(-230, 230) + 240) * k, rng.range(1, 3) * k, rng.range(1, 4) * k);
+      g.fillRect((rc + rng.range(-7, 7) + EXT) * k, (rng.range(-EXT + 10, EXT - 10) + EXT) * k, rng.range(1, 3) * k, rng.range(1, 4) * k);
     }
   }
   // 公園・丘の芝
@@ -76,42 +89,44 @@ function groundTexture(rng: RNG): THREE.CanvasTexture {
     R(x0, z0, x1, z1, '#5f8c3c');
     for (let i = 0; i < Math.min(60000, (x1 - x0) * (z1 - z0) * 8); i++) {
       g.fillStyle = `rgba(${rng.int(40, 110)},${rng.int(110, 170)},${rng.int(30, 70)},0.35)`;
-      g.fillRect((rng.range(x0, x1) + 240) * k, (rng.range(z0, z1) + 240) * k, 2, 3);
+      g.fillRect((rng.range(x0, x1) + EXT) * k, (rng.range(z0, z1) + EXT) * k, 2, 3);
     }
   };
-  grass(80 + RW, -80 - 0 - RW - 0, 160 - RW, -160 + RW); // placeholder (後で上書き)
-  R(80 + RW, -160 + RW, 160 - RW, -80 - RW, '#8d8a82');
-  grass(80 + RW - 4, -160 + RW - 4, 160 - RW + 4, -80 - RW + 4);
-  grass(80 + RW, 0 + RW, 160 - RW, 80 - RW); // 中央公園
-  grass(-240, -160 + RW, -160 - RW, -80 - RW); // 外周公園
+  // 公園ブロック（歩道の内側まで）
+  for (const [px, pz] of PARKS) grass(px - 32, pz - 32, px + 32, pz + 32);
   // 川
-  R(-240, 88, 240, 152, '#a8a294');
-  R(-240, 100, 240, 140, '#77786f');
-  R(-240, 106, 240, 134, '#867653');
-  speck(-240, 106, 240, 134, 80000, true);
-  // 橋の下を除いて道路を川辺に戻す(川の区間は道路を描かない)
-  R(-240, 88, 240, 100, '#a8a294');
-  R(-240, 140, 240, 152, '#a8a294');
+  R(-EXT, 88, EXT, 152, '#a8a294');
+  R(-EXT, 100, EXT, 140, '#77786f');
+  R(-EXT, 106, EXT, 134, '#867653');
+  speck(-EXT, 106, EXT, 134, 80000, true);
+  // 河川敷の縁
+  R(-EXT, 88, EXT, 100, '#a8a294');
+  R(-EXT, 140, EXT, 152, '#a8a294');
   for (let i = 0; i < 400; i++) {
     g.strokeStyle = `rgba(110,100,80,${rng.range(0.1, 0.3)})`;
     g.beginPath();
-    const x = rng.range(-240, 240),
+    const x = rng.range(-EXT, EXT),
       z = rng.range(88, 152);
-    g.moveTo((x + 240) * k, (z + 240) * k);
-    g.lineTo((x + rng.range(-3, 3) + 240) * k, (z + rng.range(-1, 1) + 240) * k);
+    g.moveTo((x + EXT) * k, (z + EXT) * k);
+    g.lineTo((x + rng.range(-3, 3) + EXT) * k, (z + rng.range(-1, 1) + EXT) * k);
     g.stroke();
   }
   // 芝の河川敷 (川辺の一部)
-  grass(-236, 90, 236, 99);
-  grass(-236, 141, 236, 150);
-  // 丘(土と芝)
-  const hx0 = HILL.x - 36,
-    hz0 = HILL.z - 36;
-  R(hx0, hz0, hx0 + 72, hz0 + 72, '#8d8a82');
-  grass(hx0 + 4, hz0 + 4, hx0 + 68, hz0 + 68);
+  grass(-EXT + 4, 90, EXT - 4, 99);
+  grass(-EXT + 4, 141, EXT - 4, 150);
+  // 丘(芝) — ブロックの内側だけ
+  grass(HILL.x - 28.5, HILL.z - 28.5, HILL.x + 28.5, HILL.z + 28.5);
+  // 川へ降りる手前の道路を描き直す（以前は砂色で塗りつぶされて道路が途切れていた）
+  for (const rc of RCS) {
+    for (const [z0, z1] of [[88, 98], [142, 152]]) {
+      R(rc - RW, z0, rc + RW, z1, '#393b3f');
+      speck(rc - RW, z0, rc + RW, z1, 1500, true);
+      speck(rc - RW, z0, rc + RW, z1, 500, false);
+    }
+  }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
+  t.anisotropy = 16;
   return t;
 }
 
@@ -142,32 +157,98 @@ function adMat(i: number) {
   return m;
 }
 
+/** 地面に細かい凹凸ノイズを重ねる（近くで見たときのボケ・のっぺり感を解消） */
+let detailTex: THREE.Texture | null = null;
+function addDetail(mat: THREE.MeshStandardMaterial) {
+  if (!detailTex) {
+    const N = 256;
+    const c = document.createElement('canvas');
+    c.width = c.height = N;
+    const g = c.getContext('2d')!;
+    const img = g.createImageData(N, N);
+    const r = new RNG(77);
+    for (let i = 0; i < N * N; i++) {
+      const v = 128 + (r.range(-1, 1) + r.range(-1, 1)) * 34;
+      img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v;
+      img.data[i * 4 + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    // 小石・ひび
+    for (let i = 0; i < 260; i++) {
+      g.fillStyle = `rgba(${r.pick([40, 220])},${r.pick([40, 220])},${r.pick([40, 220])},${r.range(0.1, 0.3)})`;
+      g.beginPath();
+      g.arc(r.range(0, N), r.range(0, N), r.range(0.6, 2.2), 0, PI * 2);
+      g.fill();
+    }
+    detailTex = new THREE.CanvasTexture(c);
+    detailTex.wrapS = detailTex.wrapT = THREE.RepeatWrapping;
+    detailTex.anisotropy = 8;
+  }
+  const tex = detailTex;
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.detailMap = { value: tex };
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vWorldXZ;').replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D detailMap;\nvarying vec2 vWorldXZ;')
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float dA = texture2D(detailMap, vWorldXZ * 0.35).r;
+        float dB = texture2D(detailMap, vWorldXZ * 0.061 + 0.37).r;
+        diffuseColor.rgb *= 0.72 + 0.56 * mix(dA, dB, 0.35);`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'ground-detail';
+}
+
 export function buildCity(): World {
   const rng = new RNG(5150);
   const w = new World();
-  w.half = 238;
+  w.half = EXT - 2;
   w.terrain = hAt;
   const chunks: Builder[] = [];
   const glassChunks: Builder[] = [];
-  const CH = 3;
+  const CH = 4;
   for (let i = 0; i < CH * CH; i++) {
     chunks.push(new Builder(w));
     glassChunks.push(new Builder(w));
   }
-  const ci = (x: number, z: number) => Math.max(0, Math.min(CH - 1, Math.floor((x + 240) / (480 / CH)))) * CH + Math.max(0, Math.min(CH - 1, Math.floor((z + 240) / (480 / CH))));
+  const ci = (x: number, z: number) => Math.max(0, Math.min(CH - 1, Math.floor((x + EXT) / ((EXT * 2) / CH)))) * CH + Math.max(0, Math.min(CH - 1, Math.floor((z + EXT) / ((EXT * 2) / CH))));
   const B = (x: number, z: number) => chunks[ci(x, z)];
   const GB = (x: number, z: number) => glassChunks[ci(x, z)];
   const mkFr = (x: number, z: number, rot: number) => new Fr(B(x, z), GB(x, z), w, x, z, rot, rng);
 
   // ===== 地面 =====
-  const geo = new THREE.PlaneGeometry(480, 480, 240, 240);
+  const geo = new THREE.PlaneGeometry(EXT * 2, EXT * 2, EXT, EXT);
   geo.rotateX(-PI / 2);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) pos.setY(i, hAt(pos.getX(i), pos.getZ(i)));
   geo.computeVertexNormals();
-  const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: groundTexture(rng), roughness: 0.95 }));
+  // 地面は少し奥に描く（polygonOffset）。白線・駐車場・橋の路面などの薄い板とチラつかないようにする
+  const groundMat = new THREE.MeshStandardMaterial({ map: groundTexture(rng), roughness: 0.95, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 });
+  addDetail(groundMat);
+  const ground = new THREE.Mesh(geo, groundMat);
   ground.receiveShadow = true;
   w.group.add(ground);
+  // 外周フェンスの外側にも地面を敷く（端で地面が途切れて空が見えないように）
+  {
+    const outer = new THREE.Mesh(new THREE.RingGeometry(EXT - 1, 2400, 4, 6, PI / 4), new THREE.MeshStandardMaterial({ color: 0x77805f, roughness: 1, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 }));
+    outer.geometry.scale(Math.SQRT2, Math.SQRT2, 1);
+    outer.rotation.x = -PI / 2;
+    outer.position.y = -0.02;
+    outer.receiveShadow = true;
+    w.group.add(outer);
+    // 遠景の低い山並み
+    const hillM = new THREE.MeshStandardMaterial({ color: 0x5f7a5a, roughness: 1, flatShading: true });
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * PI * 2 + rng.range(-0.05, 0.05);
+      const r = rng.range(700, 900);
+      const m = new THREE.Mesh(new THREE.ConeGeometry(rng.range(90, 170), rng.range(40, 110), 7), hillM);
+      m.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+      m.position.y = (m.geometry as THREE.ConeGeometry).parameters.height / 2 - 4;
+      w.group.add(m);
+    }
+  }
   // 川の水面
   const wt = (() => {
     const c = document.createElement('canvas');
@@ -187,10 +268,10 @@ export function buildCity(): World {
     }
     const t = new THREE.CanvasTexture(c);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(60, 6);
+    t.repeat.set(80, 6);
     return t;
   })();
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(480, 40), new THREE.MeshStandardMaterial({ color: 0x2c7f9a, roughness: 0.08, metalness: 0.4, transparent: true, opacity: 0.82, bumpMap: wt, bumpScale: 1.5 }));
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(EXT * 2, 40), new THREE.MeshStandardMaterial({ color: 0x2c7f9a, roughness: 0.08, metalness: 0.4, transparent: true, opacity: 0.82, bumpMap: wt, bumpScale: 1.5 }));
   water.rotation.x = -PI / 2;
   water.position.set(0, -1.4, RIVER_Z);
   w.group.add(water);
@@ -206,7 +287,7 @@ export function buildCity(): World {
   // ===== 道路標示 =====
   const onRiver = (z: number) => z > 100 && z < 140;
   for (const rc of RCS) {
-    for (let t = -236; t < 236; t += 6) {
+    for (let t = -EXT + 4; t < EXT - 4; t += 6) {
       const near = () => RCS.some((r) => Math.abs(t + 3 - r) < RW + 4.5);
       if (near()) continue;
       // N-S 道路 (x=rc)
@@ -255,9 +336,9 @@ export function buildCity(): World {
       }
   }
   // 追加マンホール
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 50; i++) {
     const rc = rng.pick(RCS),
-      t = rng.range(-230, 230);
+      t = rng.range(-EXT + 10, EXT - 10);
     if (RCS.some((r) => Math.abs(t - r) < 14) || onRiver(t)) continue;
     const o = rng.pick([-5.5, 5.5, -2, 2]);
     const hz = rng.chance(0.5);
@@ -278,10 +359,10 @@ export function buildCity(): World {
       [z0, z1] = blockRange(cz);
     const sb = B(cx, cz);
     const T: [number, number] = [4, 4];
-    const east = cx < 200,
-      west = cx > -200,
-      south = cz < 200,
-      north = cz > -200;
+    const east = cx < BMAX,
+      west = cx > -BMAX,
+      south = cz < BMAX,
+      north = cz > -BMAX;
     if (north) sb.bx(walk, x0 - (west ? SW : 0), 0, z0 - SW, x1 + (east ? SW : 0), 0.15, z0, { solid: true, tile: T });
     if (south) sb.bx(walk, x0 - (west ? SW : 0), 0, z1, x1 + (east ? SW : 0), 0.15, z1 + SW, { solid: true, tile: T });
     if (west) sb.bx(walk, x0 - SW, 0, z0, x0, 0.15, z1, { solid: true, tile: T });
@@ -333,7 +414,7 @@ export function buildCity(): World {
     for (let i = 0; i < 5; i++) {
       const px = rng.range(x0, x1);
       const pz = rng.pick([z0 - SW / 2, z1 + SW / 2]);
-      if (pz > -240 && pz < 240) w.spawns.push({ x: px, y: 0.15, z: pz, kind: 'street' });
+      if (pz > -EXT && pz < EXT) w.spawns.push({ x: px, y: 0.15, z: pz, kind: 'street' });
       w.coinSpots.push({ x: px + 1, y: 0.15, z: pz });
     }
     for (let i = 0; i < 3; i++) w.coinSpots.push({ x: rng.pick([x0 - SW / 2, x1 + SW / 2]), y: 0.15, z: rng.range(z0, z1) });
@@ -342,7 +423,7 @@ export function buildCity(): World {
   // ===== 電柱・電線 =====
   for (const rc of [-160, 80]) {
     const pts: THREE.Vector3[] = [];
-    for (let t = -228; t <= 228; t += 30) {
+    for (let t = -EXT + 12; t <= EXT - 12; t += 30) {
       if (RCS.some((r) => Math.abs(t - r) < 14) || (t > 90 && t < 150)) continue;
       const x = rc + RW + 2.2;
       powerPole(B(x, t), x, 0.15, t, 0, 9);
@@ -355,7 +436,7 @@ export function buildCity(): World {
   }
   for (const rc of [-80, 160]) {
     const pts: THREE.Vector3[] = [];
-    for (let t = -228; t <= 228; t += 30) {
+    for (let t = -EXT + 12; t <= EXT - 12; t += 30) {
       if (RCS.some((r) => Math.abs(t - r) < 14)) continue;
       const z = rc + RW + 2.2;
       powerPole(B(t, z), t, 0.15, z, PI / 2, 9);
@@ -388,7 +469,7 @@ export function buildCity(): World {
     bb.box(signMat('新東京橋', '#2a3a4a', '#ffffff'), rc - 11.3, 1.8, 120, 0.1, 0.7, 4, { ry: 0 });
   }
   // 河川敷の設備
-  for (let x = -228; x < 230; x += 16) {
+  for (let x = -EXT + 12; x < EXT - 10; x += 16) {
     if (RCS.some((r) => Math.abs(x - r) < 13)) continue;
     const bb = B(x, 94);
     tree(bb, x, 0, 94.5, 0.9, rng.int(0, 3), rng);
@@ -401,7 +482,7 @@ export function buildCity(): World {
     w.coinSpots.push({ x: x + 2, y: -3, z: 120 });
   }
   // 護岸の手すり
-  for (let x = -236; x < 236; x += 20) {
+  for (let x = -EXT + 4; x < EXT - 4; x += 20) {
     if (RCS.some((r) => Math.abs(x - r) < 14)) continue;
     guardrail(B(x, 100), x, 99.7, x + 16, 99.7, 0);
     guardrail(B(x, 140), x, 140.3, x + 16, 140.3, 0);
@@ -429,8 +510,20 @@ export function buildCity(): World {
         buildArcade(x0, x1, z0, z1, cx, cz);
         continue;
       }
-      if (key === '120,40' || key === '-200,-120') {
+      if (PARKS.some(([px, pz]) => px === cx && pz === cz)) {
         buildPark(x0, x1, z0, z1);
+        continue;
+      }
+      if (key === STATION) {
+        buildStation(x0, x1, z0, z1, cx, cz);
+        continue;
+      }
+      if (key === SCHOOL) {
+        buildSchool(x0, x1, z0, z1, cx, cz);
+        continue;
+      }
+      if (key === STADIUM) {
+        buildStadium(x0, x1, z0, z1, cx, cz);
         continue;
       }
       if (key === '-120,40') {
@@ -448,8 +541,8 @@ export function buildCity(): World {
           const qx = ix === 0 ? -1 : 1,
             qz = iz === 0 ? -1 : 1;
           // 前面方向(道路側): 外周ブロックは内側へ
-          const faceX = qx > 0 ? (cx < 200 ? 1 : 3) : cx > -200 ? 3 : 1;
-          const faceZ = qz > 0 ? (cz < 200 ? 0 : 2) : cz > -200 ? 2 : 0;
+          const faceX = qx > 0 ? (cx < BMAX ? 1 : 3) : cx > -BMAX ? 3 : 1;
+          const faceZ = qz > 0 ? (cz < BMAX ? 0 : 2) : cz > -BMAX ? 2 : 0;
           let rot = rng.chance(0.5) ? faceX : faceZ;
           rot = rot === 1 || rot === 3 ? rot : rot;
           const odd = rot % 2 === 1;
@@ -659,6 +752,197 @@ export function buildCity(): World {
     for (let x = x0; x < x1 - 3; x += 3.2) bb.bx(solid(0x2f6a30, 0.9), x, 0, z0 - 0.1, x + 3, 1.0, z0 + 0.5, { solid: true });
   }
 
+  // ===== 新東京駅（北の新エリア） =====
+  function buildStation(x0: number, x1: number, z0: number, z1: number, cx: number, cz: number) {
+    const bb = B(cx, cz);
+    // 駅舎: 南（道路側）を向く
+    const fr = new Fr(bb, GB(cx, cz), w, cx, z1 - 16, 0, rng);
+    building(fr, 44, 16, 3, { style: 'glass', ground: 'store', door: true, interior: 'lobby', signs: [{ text: '新東京駅', bg: '#1a6a3a', fg: '#ffffff' }], rooftop: true, ledge: true });
+    // 大屋根のひさし
+    fr.bx(solid(0xe8e8e4, 0.4, 0.3), -22, FH - 0.1, 8, 22, FH + 0.3, 12.5);
+    for (const x of [-20, -10, 0, 10, 20]) fr.bx(solid(0x8c9298, 0.4, 0.8), x - 0.2, 0, 12.1, x + 0.2, FH, 12.5, { solid: true });
+    // 駅前広場: タイル舗装・バス停・タクシー
+    bb.bx(tmat('sidewalk', 0.85, 0, 0xe8dcc8), x0 + 2, 0, z1 - 7.5, x1 - 2, 0.05, z1, { tile: [3, 3] });
+    for (let i = 0; i < 3; i++) car(bb, x0 + 8 + i * 6, 0, z1 - 4.2, PI / 2, 0xf0d020, 0);
+    bench(bb, x1 - 12, 0.05, z1 - 2.5, PI);
+    bench(bb, x1 - 17, 0.05, z1 - 2.5, PI);
+    bb.box(signMat('バス のりば', '#1a3a8a', '#ffffff'), x1 - 8, 2.6, z1 - 2, 2.4, 0.6, 0.1);
+    bb.cyl(solid(0x8c9298, 0.4, 0.8), x1 - 8, 0, z1 - 2, 0.06, 0.06, 2.3, 8);
+    for (let i = 0; i < 4; i++) tree(bb, x0 + 30 + i * 7, 0.05, z1 - 6.5, 0.9, rng.int(0, 3), rng);
+    // ホーム（高架）と電車
+    const pz = z0 + 22;
+    const py = 1.6;
+    bb.bx(solid(0xb8b8b0, 0.85), x0 + 3, 0, pz - 4, x1 - 3, py, pz + 4, { solid: true });
+    bb.bx(solid(0xe8c020, 0.6), x0 + 3, py, pz + 3.4, x1 - 3, py + 0.02, pz + 3.7);
+    bb.bx(solid(0xe8c020, 0.6), x0 + 3, py, pz - 3.7, x1 - 3, py + 0.02, pz - 3.4);
+    // ホームの屋根
+    for (let x = x0 + 6; x < x1 - 4; x += 8) bb.bx(solid(0x6a7078, 0.4, 0.7), x - 0.15, py, pz - 0.15, x + 0.15, py + 3.6, pz + 0.15, { solid: true });
+    bb.bx(solid(0x3a4048, 0.5, 0.4), x0 + 4, py + 3.6, pz - 3, x1 - 4, py + 3.8, pz + 3);
+    bb.box(signMat('しんとうきょう  SHIN-TOKYO', '#ffffff', '#1a6a3a'), cx, py + 2.8, pz, 6, 0.7, 0.12);
+    // ホームへの階段（南側から）
+    const sf = new Fr(bb, GB(cx, cz), w, x0 + 5.5, pz + 4, 0, rng);
+    flight(sf, 0, 9, 0, 0, py, 3, 9, solid(0xa8a8a0, 0.9));
+    // 線路
+    for (const tz of [pz - 7, pz + 7]) {
+      bb.bx(solid(0x6a5e50, 0.95), x0, 0, tz - 1.6, x1, 0.12, tz + 1.6);
+      for (const s2 of [-0.75, 0.75]) bb.bx(solid(0x9aa0a6, 0.3, 0.9), x0, 0.12, tz + s2 - 0.05, x1, 0.26, tz + s2 + 0.05);
+      for (let x = x0 + 0.5; x < x1; x += 0.9) bb.bx(solid(0x4a3a2a, 0.9), x, 0.1, tz - 1.2, x + 0.25, 0.16, tz + 1.2);
+    }
+    // 停車中の電車（3両・北側の線路）
+    const tz = pz - 7;
+    for (let k = 0; k < 3; k++) {
+      const xs = x0 + 8 + k * 17;
+      const body = solid(0xf0f0ec, 0.35, 0.2);
+      bb.bx(body, xs, 0.6, tz - 1.45, xs + 16, 3.6, tz + 1.45, { solid: true });
+      bb.bx(solid(0x2a9a4a, 0.4), xs, 1.1, tz - 1.47, xs + 16, 1.4, tz + 1.47);
+      bb.bx(solid(0x1a1a20, 0.3), xs + 0.6, 2.0, tz - 1.48, xs + 15.4, 3.0, tz - 1.46);
+      bb.bx(solid(0x1a1a20, 0.3), xs + 0.6, 2.0, tz + 1.46, xs + 15.4, 3.0, tz + 1.48);
+      for (const dx of [3, 8, 13]) bb.bx(solid(0x8c9298, 0.4, 0.6), xs + dx - 0.7, 0.7, tz - 1.49, xs + dx + 0.7, 3.2, tz - 1.47);
+      bb.bx(solid(0x6a6e74, 0.5, 0.5), xs + 0.5, 3.6, tz - 1.2, xs + 15.5, 3.85, tz + 1.2);
+      for (const dx of [2.5, 13.5]) bb.bx(solid(0x222226, 0.6), xs + dx - 1.2, 0.15, tz - 1.2, xs + dx + 1.2, 0.6, tz + 1.2);
+    }
+    for (let i = 0; i < 6; i++) {
+      w.spawns.push({ x: rng.range(x0 + 6, x1 - 6), y: py, z: pz + rng.range(-2.5, 2.5), kind: 'street' });
+      w.coinSpots.push({ x: rng.range(x0 + 6, x1 - 6), y: py + 0.5, z: pz + rng.range(-2.5, 2.5) });
+    }
+    w.spawns.push({ x: cx, y: 0.05, z: z1 - 3, kind: 'street' });
+  }
+
+  // ===== 小学校（西の新エリア） =====
+  function buildSchool(x0: number, x1: number, z0: number, z1: number, cx: number, cz: number) {
+    const bb = B(cx, cz);
+    // 校舎: 西寄りに、東（道路側）向き
+    const fr = new Fr(bb, GB(cx, cz), w, x0 + 12, cz, 1, rng);
+    building(fr, 50, 12, 3, { style: 'plaster', ground: 'plaster', door: true, interior: 'office', signs: [{ text: '新東京小学校', bg: '#f4f0e8', fg: '#1a3a6a' }], ledge: true, rooftop: true });
+    // 時計
+    bb.cyl(solid(0xf8f8f4, 0.3), x0 + 18.3, FH * 3.3, cz, 1.2, 1.2, 0.12, 24);
+    // 校庭（土）とトラック
+    const gx0 = x0 + 22,
+      gx1 = x1 - 3;
+    bb.bx(solid(0xb89a72, 0.98), gx0, 0, z0 + 3, gx1, 0.04, z1 - 3);
+    const lineM = solid(0xf4f4f0, 0.7);
+    const tcx = (gx0 + gx1) / 2,
+      rx = (gx1 - gx0) / 2 - 4,
+      rz = (z1 - z0) / 2 - 9;
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * PI * 2,
+        a2 = ((i + 1) / 64) * PI * 2;
+      bb.rod(lineM, V(tcx + Math.cos(a) * rx, 0.05, cz + Math.sin(a) * rz), V(tcx + Math.cos(a2) * rx, 0.05, cz + Math.sin(a2) * rz), 0.07, 4);
+      bb.rod(lineM, V(tcx + Math.cos(a) * (rx - 2.4), 0.05, cz + Math.sin(a) * (rz - 2.4)), V(tcx + Math.cos(a2) * (rx - 2.4), 0.05, cz + Math.sin(a2) * (rz - 2.4)), 0.06, 4);
+    }
+    // サッカーゴール
+    for (const s2 of [-1, 1]) {
+      const gz = cz + s2 * (rz - 4);
+      const gm = solid(0xf0f0ee, 0.4, 0.2);
+      for (const dx of [-3, 3]) bb.rod(gm, V(tcx + dx, 0, gz), V(tcx + dx, 2.2, gz), 0.06, 6);
+      bb.rod(gm, V(tcx - 3, 2.2, gz), V(tcx + 3, 2.2, gz), 0.06, 6);
+      for (const dx of [-3, 3]) bb.rod(gm, V(tcx + dx, 2.2, gz), V(tcx + dx, 0, gz + s2 * 1.6), 0.04, 5);
+      bb.bx(solid(0xffffff, 0.9, 0, { transparent: true, opacity: 0.35, side: THREE.DoubleSide }), tcx - 3, 0, gz + s2 * 1.55, tcx + 3, 2.1, gz + s2 * 1.6);
+    }
+    // 鉄棒・朝礼台
+    for (let i = 0; i < 3; i++) {
+      const bx = gx0 + 2 + i * 2.2;
+      for (const dz of [-0.9, 0.9]) bb.rod(solid(0xd8382c, 0.5, 0.3), V(bx, 0, z0 + 8 + dz), V(bx, 1.0 + i * 0.3, z0 + 8 + dz), 0.04, 6);
+      bb.rod(steel(), V(bx, 1.0 + i * 0.3, z0 + 7.1), V(bx, 1.0 + i * 0.3, z0 + 8.9), 0.02, 6);
+    }
+    bb.bx(solid(0x8c9298, 0.5, 0.5), gx0 + 1, 0, cz - 2, gx0 + 3.5, 1.1, cz + 2, { solid: true });
+    // プール
+    const px0 = x0 + 3,
+      pzs = z1 - 14;
+    bb.bx(solid(0xd8dcd8, 0.7), px0, 0, pzs, px0 + 17, 0.6, z1 - 3, { solid: true });
+    bb.bx(solid(0x3aa8d8, 0.08, 0.1, { transparent: true, opacity: 0.85 }), px0 + 1, 0.6, pzs + 1, px0 + 16, 0.62, z1 - 4);
+    for (let i = 1; i < 5; i++) bb.bx(solid(i % 2 ? 0xd82020 : 0xf0f0f0, 0.5), px0 + 1, 0.63, pzs + 1 + i * 1.8, px0 + 16, 0.66, pzs + 1.08 + i * 1.8);
+    // フェンスと校門
+    for (let z = z0 + 1; z < z1 - 1; z += 3) {
+      if (Math.abs(z - cz) < 4) continue;
+      bb.bx(solid(0x4a8a5a, 0.5, 0.4), x1 - 1.2, 0, z, x1 - 1.1, 2.2, z + 2.95, { solid: true });
+    }
+    for (const s2 of [-1, 1]) bb.bx(solid(0x9a9a94, 0.9), x1 - 1.6, 0, cz + s2 * 4 - 0.4, x1 - 0.6, 2.4, cz + s2 * 4 + 0.4, { solid: true });
+    bb.box(signMat('新東京小学校', '#f0ece0', '#1a1a1a', true), x1 - 0.55, 1.4, cz + 4, 0.08, 1.8, 0.5);
+    // 桜並木
+    for (let z = z0 + 4; z < z1 - 4; z += 7) tree(bb, gx0 - 1.5, 0, z, 1.1, 1, rng);
+    for (let i = 0; i < 8; i++) {
+      w.spawns.push({ x: rng.range(gx0 + 3, gx1 - 3), y: 0.04, z: rng.range(z0 + 6, z1 - 6), kind: 'street' });
+      w.coinSpots.push({ x: rng.range(gx0 + 3, gx1 - 3), y: 0.5, z: rng.range(z0 + 6, z1 - 6) });
+    }
+  }
+
+  // ===== 新東京スタジアム（南の新エリア） =====
+  function buildStadium(x0: number, x1: number, z0: number, z1: number, cx: number, cz: number) {
+    const bb = B(cx, cz);
+    const fx = 17,
+      fz = 22; // フィールド半幅
+    // 芝のフィールド（縞模様）
+    for (let i = 0; i < 11; i++) {
+      const za = cz - fz + (i * fz * 2) / 11;
+      bb.bx(solid(i % 2 ? 0x4f9a3c : 0x5aa846, 0.95), cx - fx, 0, za, cx + fx, 0.05, za + (fz * 2) / 11);
+    }
+    const lm = solid(0xf4f4f0, 0.6);
+    bb.bx(lm, cx - fx + 1, 0.05, cz - 0.08, cx + fx - 1, 0.06, cz + 0.08);
+    for (let i = 0; i < 40; i++) {
+      const a = (i / 40) * PI * 2,
+        a2 = ((i + 1) / 40) * PI * 2;
+      bb.rod(lm, V(cx + Math.cos(a) * 5, 0.06, cz + Math.sin(a) * 5), V(cx + Math.cos(a2) * 5, 0.06, cz + Math.sin(a2) * 5), 0.06, 4);
+    }
+    for (const s2 of [-1, 1]) {
+      bb.bx(lm, cx - fx + 1, 0.05, cz + s2 * (fz - 1) - 0.08, cx + fx - 1, 0.06, cz + s2 * (fz - 1) + 0.08);
+      const gz = cz + s2 * (fz - 1);
+      for (const dx of [-3.6, 3.6]) bb.rod(solid(0xffffff, 0.4), V(cx + dx, 0, gz), V(cx + dx, 2.4, gz), 0.07, 6);
+      bb.rod(solid(0xffffff, 0.4), V(cx - 3.6, 2.4, gz), V(cx + 3.6, 2.4, gz), 0.07, 6);
+    }
+    // 観客席（段々・のぼれる）: 4辺、入口のすき間あり
+    const seatC = [0x2f5fa8, 0xd8382c, 0xe8c020, 0x2a9a4a];
+    for (let t = 0; t < 6; t++) {
+      const y = 0.4 * (t + 1),
+        o = 1.4 * t;
+      const m = solid(t % 2 ? 0xb8b8b0 : seatC[t % 4], 0.7);
+      // 東西
+      for (const s2 of [-1, 1]) {
+        const xa = cx + s2 * (fx + 1 + o),
+          xb = xa + s2 * 1.4;
+        bb.bx(m, Math.min(xa, xb), 0, cz - fz + 3, Math.max(xa, xb), y, cz - 3, { solid: true });
+        bb.bx(m, Math.min(xa, xb), 0, cz + 3, Math.max(xa, xb), y, cz + fz - 3, { solid: true });
+      }
+      // 南北
+      for (const s2 of [-1, 1]) {
+        const za = cz + s2 * (fz + 1 + o),
+          zb = za + s2 * 1.4;
+        bb.bx(m, cx - fx + 2, 0, Math.min(za, zb), cx - 3, y, Math.max(za, zb), { solid: true });
+        bb.bx(m, cx + 3, 0, Math.min(za, zb), cx + fx - 2, y, Math.max(za, zb), { solid: true });
+      }
+    }
+    // 外壁（背もたれ）
+    const wallM = solid(0xd8d8d4, 0.6);
+    const ox = fx + 1 + 8.4,
+      oz = fz + 1 + 8.4;
+    for (const s2 of [-1, 1]) {
+      bb.bx(wallM, cx + s2 * ox - 0.3, 0, cz - fz + 3, cx + s2 * ox + 0.3, 4.2, cz - 3, { solid: true });
+      bb.bx(wallM, cx + s2 * ox - 0.3, 0, cz + 3, cx + s2 * ox + 0.3, 4.2, cz + fz - 3, { solid: true });
+      if (cz + s2 * oz < z1 - 0.5 && cz + s2 * oz > z0 + 0.5) {
+        bb.bx(wallM, cx - fx + 2, 0, cz + s2 * oz - 0.3, cx - 3, 4.2, cz + s2 * oz + 0.3, { solid: true });
+        bb.bx(wallM, cx + 3, 0, cz + s2 * oz - 0.3, cx + fx - 2, 4.2, cz + s2 * oz + 0.3, { solid: true });
+      }
+    }
+    // 照明塔
+    for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      const lx = cx + sx * (ox - 1.5),
+        lz = cz + sz * (Math.min(oz, (z1 - z0) / 2) - 2);
+      bb.cyl(solid(0x8c9298, 0.4, 0.8), lx, 0, lz, 0.25, 0.4, 22, 8, true);
+      bb.bx(solid(0x3a3e44, 0.5, 0.5), lx - 2, 21, lz - 0.4, lx + 2, 24, lz + 0.4);
+      bb.bx(solid(0xfffbe8, 0.2, 0, { emissive: new THREE.Color(0xfff2c0), emissiveIntensity: 0.9 }), lx - 1.8, 21.3, lz - sz * 0.42, lx + 1.8, 23.7, lz - sz * 0.41);
+    }
+    // スコアボード
+    bb.box(signMat('新東京スタジアム  0 - 0', '#101418', '#f0d040'), cx, 8.5, cz - oz + 0.4, 18, 3.2, 0.4);
+    bb.bx(solid(0x3a3e44, 0.5, 0.5), cx - 0.4, 0, cz - oz + 0.2, cx + 0.4, 7, cz - oz + 0.6, { solid: true });
+    for (let i = 0; i < 8; i++) {
+      w.spawns.push({ x: cx + rng.range(-fx + 2, fx - 2), y: 0.05, z: cz + rng.range(-fz + 2, fz - 2), kind: 'street' });
+      w.coinSpots.push({ x: cx + rng.range(-fx + 2, fx - 2), y: 0.5, z: cz + rng.range(-fz + 2, fz - 2) });
+    }
+    for (let i = 0; i < 6; i++) w.coinSpots.push({ x: cx + rng.pick([-1, 1]) * (fx + 4 + rng.range(0, 5)), y: 2.5, z: cz + rng.range(-fz + 4, fz - 4) });
+    void x0;
+    void x1;
+  }
+
   // ===== 東京タワー風ランドマーク =====
   function buildTower(cx: number, cz: number) {
     const bb = B(cx, cz);
@@ -715,7 +999,7 @@ export function buildCity(): World {
     // 石段 (地形に沿って)
     let prev = 0;
     const stepM = solid(0xa8a8a0, 0.95);
-    for (let i = 0, z = cz + 34; z > cz + 11; i++, z -= 0.3) {
+    for (let i = 0, z = cz + 28; z > cz + 11; i++, z -= 0.3) {
       const hh = hAt(cx, z - 0.15);
       let top = Math.ceil((hh + 0.02) / 0.18) * 0.18 + 0.18;
       top = Math.max(top, prev);
@@ -788,9 +1072,10 @@ export function buildCity(): World {
 
   // ===== 外周フェンス =====
   for (const s of [-1, 1]) {
-    for (let t = -238; t < 238; t += 4) {
-      B(s * 238, t).bx(solid(0x6a7078, 0.5, 0.6), s * 238 - 0.05, 0, t, s * 238 + 0.05, 3, t + 3.9);
-      B(t, s * 238).bx(solid(0x6a7078, 0.5, 0.6), t, 0, s * 238 - 0.05, t + 3.9, 3, s * 238 + 0.05);
+    const F = EXT - 2;
+    for (let t = -F; t < F; t += 4) {
+      B(s * F, t).bx(solid(0x6a7078, 0.5, 0.6), s * F - 0.05, 0, t, s * F + 0.05, 3, t + 3.9);
+      B(t, s * F).bx(solid(0x6a7078, 0.5, 0.6), t, 0, s * F - 0.05, t + 3.9, 3, s * F + 0.05);
     }
   }
 
@@ -800,9 +1085,9 @@ export function buildCity(): World {
   rng.shuffle(sps);
   for (const [x, z] of sps) w.starts.push({ x, y: 0, z });
   // 道路上のコイン
-  for (let i = 0; i < 70; i++) {
+  for (let i = 0; i < 120; i++) {
     const rc = rng.pick(RCS),
-      t = rng.range(-230, 230);
+      t = rng.range(-EXT + 10, EXT - 10);
     const hz = rng.chance(0.5);
     const x = hz ? t : rc + rng.range(-6, 6),
       z = hz ? rc + rng.range(-6, 6) : t;
