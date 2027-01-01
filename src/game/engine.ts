@@ -4,7 +4,7 @@ import { buildHomeCenter } from './homecenter';
 import { buildCity, CITY } from './city';
 import { makeRig, setHeld, pose, Rig, PoseState } from './character';
 import { itemTemplate } from './props';
-import { ITEMS, WEAPONS, HEALS, COOKIES, COOKIE_BOX, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, KAIJU_HP_PER_PLAYER, MINORI, ItemDef, CharDef, RangedDef } from './data';
+import { ITEMS, WEAPONS, HEALS, COOKIES, COOKIE_BOX, CHARS, MATCH, MAX_PLAYERS, BR_PLAYERS, KAIJU_PLAYERS, KAIJU_HP_PER_PLAYER, MINORI, NEKO, ItemDef, CharDef, RangedDef } from './data';
 import { Kaiju, KAIJU_ATK, kaijuSpecies, type KaijuAtk, type KaijuSpecies, type Zone } from './kaiju';
 import { RNG, clamp, angDiff } from './util';
 import { makeSkyEnv } from './textures';
@@ -1535,6 +1535,13 @@ export class Game {
     if (!t.alive || this.phase !== 'main') return;
     // 怪獣討伐モードは協力戦: 味方どうしのダメージは無し
     if (this.mode === 'kaiju' && src && src !== t) return;
+    // ネコ田「ネコの身のこなし」: たまに攻撃をひらりとかわす
+    if (t.char.id === 'neko' && src && src !== t && Math.random() < NEKO.dodge) {
+      this.addFx(new THREE.Vector3(t.pos.x, t.pos.y + 1, t.pos.z), 0xfff3e2, 0.25, 2, 0.3);
+      if (t.isPlayer) this.addFeed('🐾 ひらりとかわした！', 'good');
+      else if (src.isPlayer) this.addFeed(`🐾 ${t.name}にかわされた`, 'warn');
+      return;
+    }
     if (o.direct && src && !src.isPlayer && t.isPlayer) {
       // CPUからの連続攻撃でハメられないよう、被弾後は短い無敵＋ダメージ軽減
       if (t.guardT > 0) return;
@@ -1678,6 +1685,9 @@ export class Game {
     if (id === 'kusa') {
       f.skillT = f.char.active.dur;
       f.coinAcc = 0;
+    } else if (id === 'neko') {
+      f.skillT = f.char.active.dur;
+      this.addFx(new THREE.Vector3(f.pos.x, f.pos.y + 0.6, f.pos.z), 0xffc070, 0.3, 3, 0.4);
     } else if (id === 'chaos' || id === 'minori') {
       f.skillT = f.char.active.dur;
       f.rig.aura && (f.rig.aura.userData.on = true);
@@ -2477,7 +2487,7 @@ export class Game {
     const water = this.world.water && this.world.water.test(f.pos.x, f.pos.z) && f.pos.y < this.world.water.y - 0.2 ? 0.6 : 1;
     const atkSlow = f.atkT > 0 ? (this.held(f)?.def.ranged ? 0.8 : 0.35) : 1;
     // 琵琶湖クッキーで速く、琵琶湖クッキーの箱が当たると遅く
-    const buff = (f.spdT > 0 ? 1 + f.spdK : 1) * (f.boxSlowT > 0 ? f.boxSlowK : 1);
+    const buff = (f.spdT > 0 ? 1 + f.spdK : 1) * (f.boxSlowT > 0 ? f.boxSlowK : 1) * (f.char.id === 'neko' && f.skillT > 0 ? NEKO.speed : 1);
     const sp = speed * slow * water * atkSlow * buff;
     const moving = wx !== 0 || wz !== 0;
     if (moving) {
@@ -2855,6 +2865,7 @@ export class Game {
           if (f.char.id === 'kusa' && f.skillCd <= 0 && f.skillT <= 0 && f.coins > 5) this.useSkill(f);
         }
         if (f.char.id === 'minori' && f.skillCd <= 0 && f.skillT <= 0 && ai.target && f.pos.distanceTo(ai.target.pos) < 12) this.useSkill(f);
+        if (f.char.id === 'neko' && f.skillCd <= 0 && f.skillT <= 0 && ai.target && f.pos.distanceTo(ai.target.pos) < 14) this.useSkill(f);
         if (f.char.id === 'yagyu' && f.skillCd <= 0 && ai.target && ai.target.coins > 3 && f.pos.distanceTo(ai.target.pos) < 9) this.useSkill(f);
         if ((f.char.id === 'takeshi' || f.char.id === 'god') && !f.toggle && ai.target) {
           if (f.char.id === 'takeshi') this.useSkill(f);
@@ -3050,7 +3061,7 @@ export class Game {
     plat.position.set(0, y - 0.1, 0);
     this.scene.add(plat);
     const fs = [this.player, ...this.fighters.filter((f) => !f.isPlayer)].slice(0, 5);
-    const ids = ['takeshi', 'kusa', 'chaos', 'yagyu', 'god', 'minori'];
+    const ids = ['takeshi', 'kusa', 'chaos', 'yagyu', 'god', 'minori', 'neko'];
     const picks = ids.map((id) => this.fighters.find((f) => f.char.id === id && !f.isPlayer) || this.makeFighter(CHARS.find((c) => c.id === id)!, id, false));
     void fs;
     picks.forEach((f, i) => {

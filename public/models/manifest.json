@@ -69,6 +69,15 @@
         "Socks": "#f6f6f4",
         "Shoes": "#f0f0f2"
       }
+    },
+    "neko": {
+      "file": "characters/Smooth_Male_Casual.glb",
+      "colors": {
+        "Shirt": "#3d7cc9",
+        "Pants": "#e89a4a",
+        "Skin": "#e89a4a",
+        "Socks": "#fff3e2"
+      }
     }
   },
   "items": {},

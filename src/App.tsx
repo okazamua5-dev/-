@@ -317,12 +317,20 @@ export default function App() {
             </h1>
             <p className="mt-2 text-xs text-slate-300 sm:text-sm">ホームセンターで{MATCH.prep / 60}分間日用品を集め → 新東京で{MATCH.main / 60}分間Tコインを奪い合え！ 凶器を握ったら即アウト。</p>
           </div>
-          <div className="mt-5 grid grid-cols-3 gap-2 sm:mt-6 sm:gap-3 md:grid-cols-6">
+          <div className="mt-5 grid grid-cols-3 gap-2 sm:mt-6 sm:gap-3 md:grid-cols-7">
             {CHARS.map((c) => (
               <button key={c.id} onClick={() => setSel(c.id)} className={`rounded-xl border-2 p-2 text-left transition sm:p-3 ${sel === c.id ? 'border-amber-400 bg-amber-400/15 shadow-lg shadow-amber-500/30 sm:scale-105' : 'border-white/10 bg-white/5 hover:bg-white/10'}`}>
                 <div className="mb-2 flex h-16 items-end justify-center rounded-lg sm:h-20" style={{ background: `linear-gradient(135deg, ${hex(c.shirt)}, ${hex(c.pants)})` }}>
                   <div className="mb-1 flex flex-col items-center">
-                    <div className="h-7 w-7 rounded-full" style={{ background: hex(c.skin), boxShadow: `0 -6px 0 3px ${hex(c.hair)}` }} />
+                    {c.id === 'neko' ? (
+                      <div className="relative h-7 w-8 rounded-full" style={{ background: hex(c.skin) }}>
+                        <div className="absolute -top-1.5 left-0 h-0 w-0 border-x-[6px] border-b-[10px] border-x-transparent" style={{ borderBottomColor: hex(c.skin) }} />
+                        <div className="absolute -top-1.5 right-0 h-0 w-0 border-x-[6px] border-b-[10px] border-x-transparent" style={{ borderBottomColor: hex(c.skin) }} />
+                        <div className="absolute bottom-1 left-1/2 h-2.5 w-4 -translate-x-1/2 rounded-full" style={{ background: hex(c.accent) }} />
+                      </div>
+                    ) : (
+                      <div className="h-7 w-7 rounded-full" style={{ background: hex(c.skin), boxShadow: `0 -6px 0 3px ${hex(c.hair)}` }} />
+                    )}
                     <div className="mt-1 h-8 w-9 rounded-t-xl" style={{ background: hex(c.shirt), border: `2px solid ${hex(c.accent)}` }} />
                   </div>
                 </div>

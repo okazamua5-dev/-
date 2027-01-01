@@ -463,7 +463,14 @@ export const CHARS: CharDef[] = [
     passive: { name: '会心の一撃', desc: '攻撃が当たったとき 2%の確率でダメージ 50%アップ' },
     active: { name: 'ディスフィールド', desc: '受けるダメージを 10%軽減するバリアを張る', dur: 15, cd: 15 },
   },
+  {
+    id: 'neko', name: 'ネコ田', short: 'ネコ田', height: 1.5, slots: 10, skin: 0xe89a4a, hair: 0xe89a4a, shirt: 0x3d7cc9, pants: 0xe89a4a, accent: 0xfff3e2,
+    passive: { name: 'ネコの身のこなし', desc: '攻撃を受けたとき 10%の確率でひらりとかわす' },
+    active: { name: 'ネコまっしぐら', desc: '移動速度 30%アップ', dur: 8, cd: 25 },
+  },
 ];
+/** ネコ田の数値 */
+export const NEKO = { dodge: 0.1, speed: 1.3 };
 /** みのりの数値 */
 export const MINORI = { critRate: 0.02, critMult: 1.5, guard: 0.9 };
 

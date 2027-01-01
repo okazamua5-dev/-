@@ -5,6 +5,7 @@ import type { CharDef } from './data';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { getCharacterAsset, type ClipKey, type CharacterEntry } from './assets';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { makeCatHead, makeCatTail, wagTail, removeHead } from './neko';
 
 const PI = Math.PI;
 const LG = (pts: number[][], seg = 20) =>
@@ -78,6 +79,8 @@ export interface Rig {
   height: number;
   aura?: THREE.Mesh;
   halo?: THREE.Object3D;
+  /** ネコ田のしっぽ */
+  tail?: THREE.Object3D;
   glow?: THREE.PointLight;
   /** GLBモデル使用時 */
   glb?: {
@@ -151,6 +154,16 @@ function makeGlbRig(def: CharDef, entry: CharacterEntry, gltf: GLTF): Rig {
       mesh.material = Array.isArray(mesh.material) ? mesh.material.map((mm) => glbMaterial(def, entry, mm)) : glbMaterial(def, entry, mesh.material);
     }
   });
+  if (def.id === 'neko') {
+    // ネコ田: 人の頭と髪と目を外して、猫の頭に付け替える
+    model.traverse((o) => {
+      const mesh = o as THREE.SkinnedMesh;
+      if (!mesh.isSkinnedMesh) return;
+      const nm = (mesh.material as THREE.Material).name || '';
+      if (/hair|eye/i.test(nm)) mesh.visible = false;
+      else removeHead(mesh);
+    });
+  }
   root.updateMatrixWorld(true);
   // ボーンのワールドスケールを打ち消して、取り付け物を実寸で扱えるようにする
   const attach = (boneName: string | undefined, fallbacks: string[]) => {
@@ -163,7 +176,7 @@ function makeGlbRig(def: CharDef, entry: CharacterEntry, gltf: GLTF): Rig {
     return g;
   };
   const hold = attach(entry.hold?.bone, ['Palm.R', 'MiddleHand.R', 'hand_r', 'RightHand', 'mixamorigRightHand']);
-  const hp = entry.hold?.position ?? [0, 0.06, 0.02];
+  const hp = entry.hold?.position ?? [0, 0.1, 0.02];
   const hr = entry.hold?.rotation ?? [PI / 2, 0, 0];
   const holdInner = new THREE.Group();
   holdInner.position.set(hp[0], hp[1], hp[2]);
@@ -171,6 +184,22 @@ function makeGlbRig(def: CharDef, entry: CharacterEntry, gltf: GLTF): Rig {
   hold.add(holdInner);
   const headG = attach(entry.headBone, ['Head', 'head', 'mixamorigHead']);
   const b: Record<string, THREE.Group> = { body, head: headG };
+  let tail: THREE.Object3D | undefined;
+  if (def.id === 'neko') {
+    // 取り付け時の姿勢でキャラの向きにそろえる
+    const align = (g: THREE.Object3D) => g.quaternion.copy(g.parent!.getWorldQuaternion(new THREE.Quaternion()).invert());
+    const head = makeCatHead();
+    const hg = new THREE.Group();
+    headG.add(hg);
+    align(hg);
+    head.position.set(0, 0.085, 0.012);
+    hg.add(head);
+    const hips = attach(undefined, ['Hips', 'hips', 'mixamorigHips', 'pelvis']);
+    align(hips);
+    tail = makeCatTail();
+    tail.position.set(0, -0.02, -0.1);
+    hips.add(tail);
+  }
 
   const mixer = new THREE.AnimationMixer(model);
   const actions: Partial<Record<ClipKey, THREE.AnimationAction>> = {};
@@ -218,7 +247,7 @@ function makeGlbRig(def: CharDef, entry: CharacterEntry, gltf: GLTF): Rig {
     knL: pick('LowerLeg.L', 'mixamorigLeftLeg', 'calf_l'),
     knR: pick('LowerLeg.R', 'mixamorigRightLeg', 'calf_r'),
   };
-  const rig: Rig = { root, body, b, hold: holdInner, held: null, def, height: def.height, glb: { mixer, actions, weights, lastT: -1, hb } };
+  const rig: Rig = { root, body, b, hold: holdInner, held: null, def, height: def.height, tail, glb: { mixer, actions, weights, lastT: -1, hb } };
   addSpecialFx(rig, def, headG, body);
   return rig;
 }
@@ -405,6 +434,7 @@ function poseGlb(rig: Rig, p: PoseState) {
     else m.opacity = p.skill > 0 || (rig.aura.userData.on as boolean) ? 0.22 + 0.1 * Math.sin(p.t * 9) : 0;
   }
   if (rig.halo) rig.halo.rotation.z = p.t * 1.5;
+  if (rig.tail) wagTail(rig.tail, p.t, p.speed, p.skill > 0 || p.atk > 0);
 }
 
 export function makeRig(def: CharDef): Rig {
@@ -764,11 +794,20 @@ export function makeRig(def: CharDef): Rig {
   }
 
   const hold = new THREE.Group();
-  hold.position.set(0, -0.075, 0.035);
+  hold.position.set(0, -0.09, 0.035);
   hold.rotation.x = PI / 2;
   b.hdR.add(hold);
 
   const rig: Rig = { root, body, b, hold, held: null, def, height: def.height };
+  if (def.id === 'neko') {
+    b.head.clear();
+    const head = makeCatHead();
+    head.position.set(0, 0.1, 0.01);
+    b.head.add(head);
+    rig.tail = makeCatTail();
+    rig.tail.position.set(0, -0.02, -0.1);
+    b.hips.add(rig.tail);
+  }
   if (def.id === 'god') {
     const halo = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.012, 8, 36), new THREE.MeshBasicMaterial({ color: 0xfff0a0 }));
     halo.position.set(0, 0.32, -0.02);
@@ -1041,4 +1080,5 @@ export function pose(rig: Rig, p: PoseState) {
     else m.opacity = p.skill > 0 || (rig.aura.userData.on as boolean) ? 0.22 + 0.1 * Math.sin(p.t * 9) : 0;
   }
   if (rig.halo) rig.halo.rotation.z = p.t * 1.5;
+  if (rig.tail) wagTail(rig.tail, p.t, p.speed, p.skill > 0 || p.atk > 0);
 }
