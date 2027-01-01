@@ -313,18 +313,16 @@ function applyMotions(list: ItemDef[]) {
   for (const d of list) {
     if (d.name === 'ミネラルウォーター') {
       d.motion = 'shake';
-      d.desc = '思い切り振って、ペットボトルから水を噴き出す。';
     } else if (d.name === '柔軟剤') {
       d.motion = 'shake';
       d.defDown = { k: 0.05, dur: 5 };
-      d.desc = '思い切り振って柔軟剤を噴き出す。当たった相手は5秒間 防御力5%ダウン。';
+      d.desc = '当たった相手は5秒間 防御力5%ダウン。';
     } else if (d.name === '浮き輪' || d.name === 'ドーナツ浮き輪') {
       const r = d.name === '浮き輪' ? RING_V : RING_H;
       d.ranged = r;
       d.atk = Math.max(2, Math.round(d.atk * r.dmgK));
       d.maxDur = Math.max(1, Math.round(d.maxDur * r.ammo));
       d.special = { name: `${d.name}乱れ投げ`, kind: 'barrage', power: 1.5 };
-      d.desc = r.curve === 'v' ? '縦に大きくカーブを描いて飛んでいく。' : '横に大きくカーブを描いて回り込む。';
     }
   }
   return list;
