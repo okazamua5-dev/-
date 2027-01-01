@@ -316,7 +316,6 @@ function applyMotions(list: ItemDef[]) {
     } else if (d.name === '柔軟剤') {
       d.motion = 'shake';
       d.defDown = { k: 0.05, dur: 5 };
-      d.desc = '当たった相手は5秒間 防御力5%ダウン。';
     } else if (d.name === '浮き輪' || d.name === 'ドーナツ浮き輪') {
       const r = d.name === '浮き輪' ? RING_V : RING_H;
       d.ranged = r;
